@@ -50,9 +50,9 @@ async function ui({ fail = false, saved = { version: 1, projects: {} },
   }));
   const paper = { isAttachment: () => false };
   const row = { id: 1, key: 'PAPERKEY', libraryID: 1, title: '未批注文献', authors: '张', year: '2026', citekey: 'Zhang2026', tags: [], annotations: [],
-    values: C.blankValues(), highlights: {}, editable: true, paper, itemURL: 'zotero://select/library/items/PAPERKEY', pdfURL: '', attachmentID: null };
+    values: C.blankValues(), highlights: {}, rating: null, editable: true, paper, itemURL: 'zotero://select/library/items/PAPERKEY', pdfURL: '', attachmentID: null };
   const rowB = { ...row, values: C.blankValues(), highlights: {} };
-  const loads = [], saves = [], logs = [], sourceCalls = [], apiCalls = [], keyCalls = [], batchSaves = [], importSaves = [];
+  const loads = [], saves = [], logs = [], sourceCalls = [], apiCalls = [], keyCalls = [], batchSaves = [], importSaves = [], ratingSaves = [];
   const pickerSelections = [], pickerCalls = [], fileReads = [], fileWrites = [], files = new Map();
   class FilePicker {
     constructor() { this.modeOpen = 0; this.modeSave = 1; this.returnOK = 0; this.returnCancel = 1; this.returnReplace = 2; this.filters = []; }
@@ -82,6 +82,10 @@ async function ui({ fail = false, saved = { version: 1, projects: {} },
       if (fail) throw new Error('模拟读取失败');
       return [project.id === PROJECT_A ? row : rowB];
     },
+    saveRating: async (target, rating, expected) => {
+      ratingSaves.push({ row: target, rating, expected });
+      return { note: { key: 'RATING_NOTEKEY' }, rating };
+    },
     saveField: async (project, target, id, value, expected, options = {}) => {
       saves.push({ projectID: project.id, id, value, expected, options: clone(options) });
       return { note: { key: 'NOTEKEY' }, values: { ...target.values, [id]: value }, highlights: { ...target.highlights, [id]: options.highlights || [] } };
@@ -92,9 +96,16 @@ async function ui({ fail = false, saved = { version: 1, projects: {} },
         paper: { title: target.title, authors: target.authors, year: target.year, abstract: '模拟公开摘要' } };
     },
     saveFields: async (project, target, changes, expected, options = {}) => {
-      batchSaves.push({ projectID: project.id, changes: clone(changes), expected: clone(expected), options: clone(options) });
-      for (const id of Object.keys(changes)) if ((target.values[id] || '') !== expected[id]) throw new Error('模拟原子字段冲突');
-      return { note: { key: 'AI_NOTEKEY' }, values: { ...target.values, ...changes } };
+      batchSaves.push({ projectID: project.id, fields: project.fields && clone(project.fields),
+        changes: clone(changes), expected: clone(expected), options: clone(options) });
+      for (const id of Object.keys(changes)) {
+        const field = C.fieldByID(id, project.fields);
+        if (!field || field.archived) throw new Error('未知或已移除的分析字段。');
+        if ((target.values[id] || '') !== expected[id]) throw new Error('模拟原子字段冲突');
+      }
+      const highlights = { ...target.highlights };
+      for (const id of Object.keys(changes)) highlights[id] = clone(options.highlights?.[id] || []);
+      return { note: { key: 'AI_NOTEKEY' }, values: { ...target.values, ...changes }, highlights };
     },
     importRows: async (project, operations) => {
       importSaves.push({ projectID: project.id, fields: clone(project.fields),
@@ -137,6 +148,7 @@ async function ui({ fail = false, saved = { version: 1, projects: {} },
   vm.runInContext(fs.readFileSync('plugin/content/fields.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/ai.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/ai-dialog.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('plugin/content/ai-question.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/table-io.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/table-dialog.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/ai-batch.js', 'utf8'), context);
@@ -144,7 +156,10 @@ async function ui({ fail = false, saved = { version: 1, projects: {} },
   vm.runInContext(fs.readFileSync('plugin/content/display.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/project-picker.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/column-widths.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('plugin/content/row-heights.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/mindmap.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('plugin/content/reading-markdown.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('plugin/content/reading-pane.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('plugin/content/matrix.js', 'utf8'), context);
   await settle();
   const run = code => vm.runInContext(code, context);
@@ -182,11 +197,11 @@ async function ui({ fail = false, saved = { version: 1, projects: {} },
   };
   return { document, window, context, repo, projects, row, rowB, loads, saves, logs, run, cell, click, dblclick, key, input,
     notify: () => notifier.notify('modify', 'item', [1], {}),
-    sourceCalls, apiCalls, keyCalls, batchSaves, importSaves, pickerCalls, fileReads, fileWrites, queueFile,
+    sourceCalls, apiCalls, keyCalls, batchSaves, importSaves, ratingSaves, pickerCalls, fileReads, fileWrites, queueFile,
     setAIConfig: value => { aiConfig = clone(value); },
     aiConfig: () => clone(aiConfig), keyProvider: fn => { keyProvider = fn; }, settingsOpened: () => settingsOpened,
     prefs: () => clone(preferences), cleanup() {
-      run('widthManager?.dispose(); mindmapManager?.dispose()');
+      run('questionManager?.abort(); highlightManager?.dispose(); widthManager?.dispose(); rowHeightManager?.dispose(); mindmapManager?.dispose()');
       for (const timer of timers) clearTimeout(timer);
     } };
 }
@@ -240,6 +255,33 @@ test('column widths follow stable field identities through rename, reorder, hide
     assert.equal(reopened.prefs().projects[PROJECT_A].columnWidths['field:remarks'], 440);
     assert.equal(reopened.document.querySelector('#grid [data-column-resize="field:findings"]').getAttribute('aria-valuenow'), '290');
   } finally { f.cleanup(); reopened?.cleanup(); }
+});
+
+test('row heights follow the owning project and the project default only changes its own rows', async () => {
+  const saved = multiProjectPrefs();
+  saved.projects[PROJECT_A].rowHeights = { '1:OTHERKEY': 200 };
+  saved.projects[PROJECT_B].rowHeights = { '1:PAPERKEY': 220 };
+  const f = await ui({ saved });
+  try {
+    await selectBothProjects(f);
+    const handle = id => projectGroup(f, id).querySelector('[data-row-resize="1:PAPERKEY"]');
+    assert.equal(f.run('state.project.id'), PROJECT_A);
+    assert.equal(handle(PROJECT_A).getAttribute('aria-valuetext'), '自动行高');
+    assert.equal(handle(PROJECT_B).getAttribute('aria-valuenow'), '220');
+    await f.key(handle(PROJECT_B), 'ArrowDown');
+    assert.deepEqual(f.prefs().projects[PROJECT_B].rowHeights, { '1:PAPERKEY': 230 });
+    assert.deepEqual(f.prefs().projects[PROJECT_A].rowHeights, { '1:OTHERKEY': 200 });
+    await f.input(f.document.querySelector('#defaultRowHeight'), '144', 'change');
+    assert.equal(f.prefs().projects[PROJECT_A].defaultRowHeight, 144);
+    assert.equal(handle(PROJECT_A).getAttribute('aria-valuenow'), '144');
+    assert.equal(handle(PROJECT_B).getAttribute('aria-valuenow'), '230');
+    await f.click(f.document.querySelector('#resetRowHeights'));
+    assert.equal(f.prefs().projects[PROJECT_A].defaultRowHeight, null);
+    assert.deepEqual(f.prefs().projects[PROJECT_A].rowHeights, {});
+    assert.equal(handle(PROJECT_A).getAttribute('aria-valuetext'), '自动行高');
+    assert.equal(handle(PROJECT_B).getAttribute('aria-valuenow'), '230');
+    assert.equal(f.saves.length + f.batchSaves.length, 0);
+  } finally { f.cleanup(); }
 });
 
 test('resizing and restoring widths leave an active text draft intact and persistence failure rolls back width', async () => {
@@ -662,6 +704,216 @@ test('selecting multiple categories displays the same paper in separate project 
   } finally { f.cleanup(); }
 });
 
+test('same stable field ID displays loaded shared content across projects with different labels and requirements', async () => {
+  const saved = multiProjectPrefs();
+  saved.projects[PROJECT_A].fields = [{ id: 'custom_subject', label: '甲项目研究对象', requirement: '记录参与者。', visible: true }];
+  saved.projects[PROJECT_B].fields = [{ id: 'custom_subject', label: '乙项目样本', requirement: '记录样本构成及数量。', visible: true }];
+  const f = await ui({ saved });
+  try {
+    const value = '研究对象为九名参与者。';
+    const highlights = [{ start: 0, end: 4, color: 'yellow' }];
+    for (const row of [f.row, f.rowB]) {
+      row.sharedEntries = { custom_subject: { value, highlights: clone(highlights) } };
+      row.values = { custom_subject: value };
+      row.highlights = { custom_subject: clone(highlights) };
+    }
+    await selectBothProjects(f);
+    for (const id of [PROJECT_A, PROJECT_B]) {
+      const cell = projectCell(f, id, 'custom_subject');
+      assert.equal(cell.querySelector('.cell-text').textContent, value);
+      assert.equal(cell.querySelector('[data-rg-highlight="yellow"]').textContent, '研究对象');
+      assert.equal(cell.querySelector('.related-field-entry,.related-field-use,.set-shared-version'), null);
+      assert.equal(cell.querySelector('.expand-cell').textContent, '展开编辑');
+    }
+    assert.match(projectGroup(f, PROJECT_A).querySelector('thead').textContent, /甲项目研究对象/);
+    assert.match(projectGroup(f, PROJECT_B).querySelector('thead').textContent, /乙项目样本/);
+    await f.dblclick(projectCell(f, PROJECT_B, 'custom_subject'));
+    assert.equal(f.document.querySelector('#inlineValue').value, value);
+    assert.equal(f.document.querySelector('.inline-requirement').textContent, '记录样本构成及数量。');
+    await f.click(f.document.querySelector('#inlineCancel'));
+    assert.equal(f.saves.length + f.batchSaves.length + f.importSaves.length, 0);
+    await f.run(`selectProject('${PROJECT_B}')`);
+    assert.equal(f.cell('custom_subject').querySelector('.cell-text').textContent, value);
+    assert.equal(f.cell('custom_subject').querySelector('.related-field-use'), null);
+  } finally { f.cleanup(); }
+});
+
+test('legacy shared aliases persist after renaming and new field creation, and highlights patch each peer original DOM field', async () => {
+  const saved = multiProjectPrefs();
+  const aID = 'custom_subject_a', bID = 'custom_subject_b', newID = 'custom_subject_new';
+  const definition = { label: '研究对象', requirement: '记录样本组成。', visible: true };
+  saved.projects[PROJECT_A].fields = [{ ...definition, id: aID }];
+  saved.projects[PROJECT_B].fields = [{ ...definition, id: bID }];
+  const first = await ui({ saved });
+  let persisted;
+  try {
+    persisted = first.prefs();
+    assert.deepEqual(persisted.sharedFieldAliases, { '1': { [bID]: aID } });
+    assert.equal(first.run(`sharedFieldID(state.projects.find(project=>project.id==='${PROJECT_B}'),'${bID}')`), aID);
+  } finally { first.cleanup(); }
+  persisted.projects[PROJECT_B].fields = [
+    { ...definition, id: bID, label: '本项目样本', requirement: '改名后调整的填写要求。' },
+    { ...definition, id: newID },
+  ];
+  const f = await ui({ saved: persisted });
+  try {
+    assert.deepEqual(f.prefs().sharedFieldAliases, { '1': { [bID]: aID } });
+    assert.equal(f.run(`sharedFieldID(state.projects.find(project=>project.id==='${PROJECT_B}'),'${bID}')`), aID);
+    assert.equal(f.run(`sharedFieldID(state.projects.find(project=>project.id==='${PROJECT_B}'),'${newID}')`), newID,
+      'new fields with a matching old name and requirement do not enter the completed migration');
+    const value = '九名参与者完成实验。', independent = '新字段独立填写。';
+    const entries = { [aID]: { value, highlights: [] }, [bID]: { value, highlights: [] }, [newID]: { value: independent, highlights: [] } };
+    for (const row of [f.row, f.rowB]) {
+      row.sharedEntries = clone(entries);
+      row.values = Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.value]));
+      row.highlights = Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, clone(entry.highlights)]));
+    }
+    const saveField = f.repo.saveField;
+    f.repo.saveField = async (...args) => {
+      const record = await saveField(...args);
+      const [, target, id, selectedValue, , options] = args;
+      assert.equal(id, aID);
+      const entry = { value: selectedValue, highlights: clone(options.highlights || []) };
+      return { ...record, sharedEntries: { ...clone(target.sharedEntries), [aID]: clone(entry), [bID]: clone(entry) } };
+    };
+    await selectBothProjects(f);
+    const aText = projectCell(f, PROJECT_A, aID).querySelector('.cell-text');
+    const bText = projectCell(f, PROJECT_B, bID).querySelector('.cell-text');
+    const bWrapper = bText.closest('.rg-row-content'); bWrapper.scrollTop = 66;
+    f.context.aliasedHighlightTarget = aText;
+    assert.equal(f.run('highlightManager.capture({element:aliasedHighlightTarget,start:0,end:2})'), true);
+    assert.equal(await f.run('highlightManager.apply("blue")'), true);
+    assert.equal(bText.dataset.field, bID, 'the peer keeps its original schema and DOM key');
+    assert.equal(projectCell(f, PROJECT_B, bID).querySelector('.cell-text'), bText);
+    assert.equal(bText.querySelector('[data-rg-highlight="blue"]').textContent, '九名');
+    assert.equal(aText.querySelector('[data-rg-highlight="blue"]').textContent, '九名');
+    assert.equal(bText.closest('.rg-row-content'), bWrapper); assert.equal(bWrapper.scrollTop, 66);
+    assert.equal(projectCell(f, PROJECT_B, newID).querySelector('.cell-text').textContent, independent);
+    assert.equal(projectCell(f, PROJECT_B, newID).querySelector('[data-rg-highlight]'), null);
+    assert.deepEqual(f.prefs().sharedFieldAliases, { '1': { [bID]: aID } });
+    assert.equal(f.saves.length, 1);
+  } finally { f.cleanup(); }
+});
+
+test('manual saves and direct highlights synchronize shared field entries while preserving project-only fields and scroll containers', async () => {
+  const saved = multiProjectPrefs();
+  saved.projects[PROJECT_B].fields.push(
+    { id: 'findings', label: '乙项目客观事实', requirement: '按乙项目写作要求填写。', visible: true },
+    { id: 'custom_b_only', label: '乙项目特有字段', requirement: '', visible: true });
+  const f = await ui({ saved });
+  try {
+    const entries = {
+      findings: { value: '共同事实。', highlights: [{ start: 0, end: 2, color: 'green' }] },
+      remarks: { value: '共同备注。', highlights: [] },
+      methods_sample: { value: '原文采用实验研究。', highlights: [] },
+      custom_b_only: { value: '乙项目需要保留的内容。', highlights: [{ start: 0, end: 3, color: 'pink' }] },
+    };
+    for (const row of [f.row, f.rowB]) {
+      row.sharedEntries = clone(entries);
+      row.values = Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.value]));
+      row.highlights = Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, clone(entry.highlights)]));
+    }
+    const saveField = f.repo.saveField;
+    f.repo.saveField = async (...args) => {
+      const record = await saveField(...args);
+      const [, target, id, value, , options] = args;
+      const sharedEntries = clone(target.sharedEntries);
+      sharedEntries[id] = { value, highlights: clone(options.highlights || []) };
+      return { ...record, sharedEntries };
+    };
+    await selectBothProjects(f);
+    await f.dblclick(projectCell(f, PROJECT_A, 'findings'));
+    const changed = '共同事实。新增信息。';
+    await f.input(f.document.querySelector('#inlineValue'), changed);
+    assert.equal(await f.run('saveEditor()'), true);
+    for (const id of [PROJECT_A, PROJECT_B]) assert.equal(projectCell(f, id, 'findings').querySelector('.cell-text').textContent, changed);
+    assert.equal(f.rowB.values.custom_b_only, entries.custom_b_only.value);
+    assert.equal(projectCell(f, PROJECT_B, 'custom_b_only').querySelector('[data-rg-highlight="pink"]').textContent, '乙项目');
+    assert.equal(projectCell(f, PROJECT_A, 'custom_b_only'), null);
+    assert.equal(f.row.values.custom_b_only, undefined, 'project schemas still control the visible local value map');
+
+    const aText = projectCell(f, PROJECT_A, 'findings').querySelector('.cell-text');
+    const bText = projectCell(f, PROJECT_B, 'findings').querySelector('.cell-text');
+    const aScroll = aText.closest('.rg-row-content'), bScroll = bText.closest('.rg-row-content');
+    const onlyScroll = projectCell(f, PROJECT_B, 'custom_b_only').querySelector('.rg-row-content');
+    const results = readingOffsets(f, 1700, 860);
+    aScroll.scrollTop = 81; bScroll.scrollTop = 139; onlyScroll.scrollTop = 57;
+    f.context.sharedHighlightTarget = aText;
+    assert.equal(f.run('highlightManager.capture({element:sharedHighlightTarget,start:0,end:2})'), true);
+    assert.equal(await f.run('highlightManager.apply("yellow")'), true);
+    for (const id of [PROJECT_A, PROJECT_B]) {
+      const cell = projectCell(f, id, 'findings');
+      assert.equal(cell.querySelector('[data-rg-highlight="yellow"]').textContent, '共同');
+      assert.deepEqual((id === PROJECT_A ? f.row : f.rowB).highlights.findings, [{ start: 0, end: 2, color: 'yellow' }]);
+    }
+    assert.equal(projectCell(f, PROJECT_A, 'findings').querySelector('.cell-text'), aText);
+    assert.equal(projectCell(f, PROJECT_B, 'findings').querySelector('.cell-text'), bText);
+    assert.equal(aText.closest('.rg-row-content'), aScroll); assert.equal(bText.closest('.rg-row-content'), bScroll);
+    assert.equal(aScroll.scrollTop, 81); assert.equal(bScroll.scrollTop, 139); assert.equal(onlyScroll.scrollTop, 57);
+    assert.equal(results.scrollTop, 1700); assert.equal(results.scrollLeft, 860);
+    assert.equal(f.rowB.values.custom_b_only, entries.custom_b_only.value);
+    assert.deepEqual(f.rowB.highlights.custom_b_only, entries.custom_b_only.highlights);
+    assert.equal(f.saves.length, 2);
+    await f.run('reload()');
+    assert.equal(projectCell(f, PROJECT_A, 'findings').querySelector('.cell-text').textContent, changed);
+    assert.equal(projectCell(f, PROJECT_B, 'findings').querySelector('[data-rg-highlight="yellow"]').textContent, '共同');
+  } finally { f.cleanup(); }
+});
+
+test('legacy field conflicts show the same candidates in each project until a chosen version becomes shared', async () => {
+  const saved = multiProjectPrefs();
+  saved.projects[PROJECT_B].fields = clone(saved.projects[PROJECT_A].fields);
+  const f = await ui({ saved });
+  try {
+    const versions = [
+      { projectID: PROJECT_A, projectName: '甲项目', projectPath: '文献库 / 甲项目', value: '第一版事实。', highlights: [{ start: 0, end: 3, color: 'yellow' }] },
+      { projectID: PROJECT_B, projectName: '乙项目', projectPath: '文献库 / 乙项目', value: '第二版事实。', highlights: [{ start: 0, end: 3, color: 'pink' }] },
+    ];
+    for (const row of [f.row, f.rowB]) {
+      row.values = { findings: '', remarks: '共同备注' };
+      row.highlights = { findings: [], remarks: [] };
+      row.sharedEntries = { findings: { value: '', highlights: [], versions: clone(versions) }, remarks: { value: '共同备注', highlights: [] } };
+    }
+    await selectBothProjects(f);
+    for (const id of [PROJECT_A, PROJECT_B]) {
+      const cell = projectCell(f, id, 'findings');
+      assert.match(cell.querySelector('summary').textContent, /2 个旧版本/);
+      assert.deepEqual([...cell.querySelectorAll('.shared-conflict section > div')].map(node => node.textContent), versions.map(version => version.value));
+      assert.equal(cell.querySelector('.cell-text,.expand-cell,.related-field-use'), null);
+      assert.equal(cell.classList.contains('analysis-cell'), false);
+      assert.equal(projectCell(f, id, 'remarks').querySelector('.cell-text').textContent, '共同备注');
+    }
+    assert.equal(await f.run('openEditor(state.rows[0],activeFields(ownerProject(state.rows[0])).find(field=>field.id==="findings"))'), false);
+    assert.match(f.document.querySelector('#toast').textContent, /核对旧版本/);
+    const saveField = f.repo.saveField;
+    f.repo.saveField = async () => { throw new Error('模拟共享版本冲突'); };
+    await f.click(projectCell(f, PROJECT_B, 'findings').querySelectorAll('.set-shared-version')[1]);
+    assert.match(f.document.querySelector('#toast').textContent, /模拟共享版本冲突/);
+    assert.equal(projectCell(f, PROJECT_A, 'findings').querySelectorAll('.set-shared-version').length, 2);
+    f.repo.saveField = async (...args) => {
+      const record = await saveField(...args);
+      const [, target, id, value, , options] = args;
+      const sharedEntries = clone(target.sharedEntries);
+      sharedEntries[id] = { value, highlights: clone(options.highlights) };
+      return { ...record, sharedEntries };
+    };
+    await f.click(projectCell(f, PROJECT_B, 'findings').querySelectorAll('.set-shared-version')[1]);
+    assert.equal(f.saves.length, 1); assert.equal(f.saves[0].projectID, PROJECT_B);
+    assert.equal(f.saves[0].expected, ''); assert.deepEqual(f.saves[0].options.resolveShared, versions);
+    assert.deepEqual(f.saves[0].options.expectedHighlights, []);
+    assert.deepEqual(f.saves[0].options.highlights, versions[1].highlights);
+    for (const id of [PROJECT_A, PROJECT_B]) {
+      const cell = projectCell(f, id, 'findings');
+      assert.equal(cell.querySelector('.cell-text').textContent, versions[1].value);
+      assert.equal(cell.querySelector('[data-rg-highlight="pink"]').textContent, '第二版');
+      assert.equal(cell.querySelector('.shared-conflict,.set-shared-version,.related-field-use'), null);
+    }
+    assert.equal(f.run('state.project.id'), PROJECT_A);
+    assert.equal(f.document.querySelector('#editDialog').hasAttribute('open'), false);
+    assert.match(f.document.querySelector('#saveStatus').textContent, /已设为共享内容/);
+  } finally { f.cleanup(); }
+});
+
 test('editing and highlighting an inactive project row save only that row\'s owner context', async () => {
   const f = await ui({ saved: multiProjectPrefs() });
   try {
@@ -698,7 +950,12 @@ test('editing and highlighting an inactive project row save only that row\'s own
 });
 
 test('single-paper AI takes its clicked row\'s schema and writes only that project even when another project is active', async () => {
-  const f = await ui({ saved: multiProjectPrefs() });
+  const saved = multiProjectPrefs();
+  const method = 'custom_b_methods';
+  const archived = 'custom_b_archived';
+  saved.projects[PROJECT_B].fields[0].id = method;
+  saved.projects[PROJECT_B].fields.push({ id: archived, label: '乙项目历史字段', visible: false, archived: true });
+  const f = await ui({ saved });
   try {
     f.row.values.findings = '甲项目人工结论';
     f.rowB.values.remarks = '乙项目人工备注';
@@ -706,19 +963,20 @@ test('single-paper AI takes its clicked row\'s schema and writes only that proje
     await f.run(`focusProject('${PROJECT_A}')`);
     await f.click(projectGroup(f, PROJECT_B).querySelector('.ai-summary'));
     assert.equal(f.run('aiManager.project.id'), PROJECT_B);
-    assert.deepEqual(clone(f.run('aiManager.fields.map(field => field.id)')), ['methods_sample', 'remarks']);
+    assert.deepEqual(clone(f.run('aiManager.fields.map(field => field.id)')), [method, 'remarks']);
     await f.run('aiManager.generate()');
     const user = JSON.parse(f.apiCalls[0].options.body).messages.at(-1).content;
     const packet = JSON.parse(user.slice(user.indexOf('{')));
     assert.equal(packet.project.name, '测试项目 B');
-    assert.deepEqual(packet.requestedFields, [{ id: 'methods_sample', label: '乙项目方法', requirement: '只记录乙项目所需研究方法。' }]);
-    assert.equal(await f.run('aiManager.apply()'), true);
+    assert.deepEqual(packet.requestedFields, [{ id: method, label: '乙项目方法', requirement: '只记录乙项目所需研究方法。' }]);
+    assert.equal(await f.run('aiManager.apply()'), true, f.run('aiManager.error'));
     assert.equal(f.batchSaves.length, 1);
     assert.equal(f.batchSaves[0].projectID, PROJECT_B);
-    assert.deepEqual(f.batchSaves[0].changes, { methods_sample: 'AI 草稿：乙项目方法' });
-    assert.match(projectCell(f, PROJECT_B, 'methods_sample').textContent, /AI 草稿：乙项目方法/);
+    assert.deepEqual(f.batchSaves[0].fields.map(field => field.id), [method, 'remarks', archived]);
+    assert.deepEqual(f.batchSaves[0].changes, { [method]: 'AI 草稿：乙项目方法' });
+    assert.match(projectCell(f, PROJECT_B, method).textContent, /AI 草稿：乙项目方法/);
     assert.match(projectCell(f, PROJECT_A, 'findings').textContent, /甲项目人工结论/);
-    assert.equal(f.row.values.methods_sample, '');
+    assert.equal(f.row.values[method], undefined);
     assert.equal(f.rowB.values.remarks, '乙项目人工备注');
   } finally { f.cleanup(); }
 });
@@ -1337,6 +1595,96 @@ test('project field preferences migrate legacy columns and remain isolated when 
   } finally { f.cleanup(); }
 });
 
+test('saving fields to checked descendants updates their schemas together and preserves child field identity', async () => {
+  const saved = multiProjectPrefs();
+  saved.projects[PROJECT_A].fields[0] = {
+    id: 'custom_parent_method', label: '研究方法', requirement: '记录方法', visible: true, aliases: ['上级曾用名'],
+  };
+  saved.projects[PROJECT_B].fields = [
+    { id: 'custom_child_method', label: '研究方法', requirement: '子项目原要求', visible: true, aliases: ['子项目曾用名'] },
+    { id: 'custom_child_only', label: '子项目原有列', visible: true },
+  ];
+  const f = await ui({ saved });
+  const grandchild = 'user:collection:CHILDCCC';
+  const unchecked = 'user:collection:CHILDDDD';
+  const nearName = 'user:collection:SIBLINGE';
+  const otherLibrary = 'group:2:collection:OTHERFFF';
+  try {
+    Object.assign(f.projects[0], { parentKey: null, path: '上级项目' });
+    Object.assign(f.projects[1], { parentKey: 'PROJECTA', path: '上级项目 / 子项目' });
+    f.projects.push(
+      { id: grandchild, libraryID: 1, collectionKey: 'CHILDCCC', parentKey: 'PROJECTB', name: '孙项目', path: '上级项目 / 子项目 / 孙项目' },
+      { id: unchecked, libraryID: 1, collectionKey: 'CHILDDDD', parentKey: 'PROJECTA', name: '未选子项目', path: '上级项目 / 未选子项目' },
+      { id: nearName, libraryID: 1, collectionKey: 'SIBLINGE', parentKey: null, name: '同名路径', path: '上级项目 / 同名路径' },
+      { id: otherLibrary, libraryID: 2, collectionKey: 'OTHERFFF', parentKey: 'PROJECTA', name: '另一文库', path: '上级项目 / 另一文库' },
+    );
+    f.rowB.values = { custom_child_method: '子项目原来的方法分析', custom_child_only: '一段独立分析' };
+    f.rowB.highlights = { custom_child_method: [{ start: 0, end: 3, color: 'yellow' }] };
+    await selectBothProjects(f);
+    await f.click(f.document.querySelector('#columns'));
+    const target = id => f.document.querySelector(`[data-subproject-id="${id}"]`);
+    assert.ok(target(PROJECT_B) && target(grandchild) && target(unchecked));
+    assert.equal(target(nearName), null);
+    assert.equal(target(otherLibrary), null);
+    await f.input(f.document.querySelector('[data-field-id="custom_parent_method"] textarea'), '记录样本和实验条件');
+    await f.input(target(PROJECT_B), true, 'change');
+    await f.input(target(grandchild), true, 'change');
+
+    f.context.originalPrefSet = f.run('Z.Prefs.set');
+    f.context.prefWrites = 0;
+    f.run('Z.Prefs.set = (...args) => { prefWrites++; return originalPrefSet(...args); }');
+    await f.click(f.document.querySelector('#rg-save-subprojects'));
+    assert.equal(f.run('prefWrites'), 1);
+    const prefs = f.prefs().projects;
+    assert.equal(prefs[PROJECT_A].fields[0].requirement, '记录样本和实验条件');
+    assert.equal(prefs[grandchild].fields[0].id, 'custom_parent_method');
+    assert.equal(prefs[grandchild].fields[0].requirement, '记录样本和实验条件');
+    assert.equal(prefs[unchecked], undefined);
+    assert.equal(prefs[nearName], undefined);
+    assert.equal(prefs[otherLibrary], undefined);
+    assert.deepEqual(prefs[PROJECT_B].fields[0], {
+      id: 'custom_child_method', label: '研究方法', requirement: '记录样本和实验条件',
+      visible: true, archived: false, aliases: ['子项目曾用名'],
+    });
+    assert.equal(prefs[PROJECT_B].fields.find(field => field.id === 'custom_child_only').archived, true);
+    assert.deepEqual(prefs[PROJECT_B].display, saved.projects[PROJECT_B].display);
+    assert.match(projectCell(f, PROJECT_B, 'custom_child_method').textContent, /子项目原来的方法分析/);
+    assert.equal(projectCell(f, PROJECT_B, 'custom_child_method').querySelector('[data-rg-highlight="yellow"]').textContent, '子项目');
+    assert.equal(f.rowB.values.custom_child_only, '一段独立分析');
+    assert.equal(f.saves.length + f.batchSaves.length + f.importSaves.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('saving to descendants rejects moved folders and collisions before updating any project', async () => {
+  const saved = multiProjectPrefs();
+  const conflicting = 'user:collection:CHILDCCC';
+  saved.projects[conflicting] = {
+    fields: [{ id: 'custom_other', label: '已有领域', aliases: ['新的分析字段'], visible: true }],
+  };
+  const f = await ui({ saved });
+  try {
+    f.projects[1].parentKey = 'PROJECTA';
+    f.projects.push({ id: conflicting, libraryID: 1, collectionKey: 'CHILDCCC', parentKey: 'PROJECTA', name: '冲突子项目' });
+    await f.run('showColumns()');
+    const before = f.prefs();
+    f.context.sourceFields = [{ id: 'custom_new', label: '新的分析字段', visible: true }];
+    await assert.rejects(f.run(`fieldManager.options.saveToSubprojects(sourceFields, ['${PROJECT_B}', '${conflicting}'])`), /冲突子项目.*历史名称/);
+    assert.deepEqual(f.prefs(), before);
+    assert.deepEqual(clone(f.run('allFields()')), clone(f.run('fieldManager.draft')));
+
+    f.context.originalPrefSet = f.run('Z.Prefs.set');
+    f.run("Z.Prefs.set = () => { throw new Error('模拟写入失败'); }");
+    await assert.rejects(f.run(`fieldManager.options.saveToSubprojects(sourceFields, ['${PROJECT_B}'])`), /模拟写入失败/);
+    assert.deepEqual(f.prefs(), before);
+    assert.deepEqual(clone(f.run('allFields()')), clone(f.run('fieldManager.draft')));
+    f.run('Z.Prefs.set = originalPrefSet');
+
+    f.projects[1].parentKey = null;
+    await assert.rejects(f.run(`fieldManager.options.saveToSubprojects(sourceFields, ['${PROJECT_B}'])`), /子文件夹已变化/);
+    assert.deepEqual(f.prefs(), before);
+  } finally { f.cleanup(); }
+});
+
 test('failed preference persistence leaves project field definitions and visible columns unchanged', async () => {
   const f = await ui();
   try {
@@ -1457,6 +1805,197 @@ test('AI drafts update main table values only after explicit aggregate save, pre
     assert.equal(f.row.noteURL, 'zotero://select/library/items/AI_NOTEKEY');
     assert.ok(f.cell('findings').textContent.includes('AI 草稿：核心结论'));
     assert.ok(f.document.querySelector('#saveStatus').textContent.includes('AI 草稿已写入'));
+  } finally { f.cleanup(); }
+});
+
+test('paper questions use the selected article and keep follow-ups scoped to its source and provider', async () => {
+  const f = await ui();
+  const packets = [];
+  const q = part => f.document.querySelector('#paperQuestion' + part);
+  const answer = '原文称有两种条件。<b>这是纯文本</b>';
+  const sourceFor = f.repo.paperSource;
+  f.repo.paperSource = async (row, options) => {
+    const source = await sourceFor(row, options);
+    return options.mode === 'abstract' ? { ...source, text: '模拟摘要', label: '仅摘要' } : source;
+  };
+  f.window.fetch = async (url, options) => {
+    const prompt = JSON.parse(options.body).messages[1].content;
+    packets.push({ url, body: JSON.parse(prompt.slice(prompt.indexOf('{'))) });
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: answer } }] }) };
+  };
+  const ask = async question => {
+    await f.input(q('Input'), question);
+    assert.equal(q('Send').disabled, false);
+    await f.run('questionManager.send()');
+  };
+  try {
+    f.row.values.remarks = '项目私有备注';
+    await f.click(f.document.querySelector('.ai-question'));
+    assert.equal(q('Pane').hidden, false);
+    assert.equal(f.document.querySelector('#results').hidden, false);
+    assert.equal(packets.length, 0);
+    assert.equal(q('Text').textContent, '论文原文片段：实验比较两种条件，结果有待结合原文核对。');
+    await ask('比较了什么？');
+    assert.equal(packets[0].body.paper.title, f.row.title);
+    assert.equal(packets[0].body.source.text, q('Text').textContent);
+    assert.doesNotMatch(JSON.stringify(packets[0].body), /项目私有备注/);
+    assert.match(q('Log').textContent, /<b>这是纯文本<\/b>/);
+    assert.equal(q('Log').querySelector('b'), null);
+    await ask('刚才提到的条件有几种？');
+    assert.deepEqual(packets[1].body.history, [{ question: '比较了什么？', answer }]);
+
+    await f.input(q('Mode'), 'abstract', 'change');
+    assert.equal(q('Text').textContent, '模拟摘要');
+    await ask('请依据摘要回答。');
+    assert.deepEqual(packets[2].body.history, []);
+    assert.equal(packets[2].body.source.text, '模拟摘要');
+
+    f.setAIConfig({ ...f.aiConfig(), baseURL: 'https://changed.example.test/v1' });
+    await ask('换服务前先校验配置。');
+    assert.equal(packets.length, 3);
+    assert.match(q('Error').textContent, /刷新 API 设置/);
+    await f.click(q('Refresh'));
+    await ask('换服务后重新提问。');
+    assert.equal(packets[3].url, 'https://changed.example.test/v1/chat/completions');
+    assert.deepEqual(packets[3].body.history, []);
+    assert.equal(f.batchSaves.length + f.saves.length + f.importSaves.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('closing the paper question pane aborts its request, keeps the draft and ignores late replies', async () => {
+  const f = await ui();
+  let finish, signal;
+  f.window.fetch = (_, options) => {
+    signal = options.signal;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const q = part => f.document.querySelector('#paperQuestion' + part);
+  try {
+    await f.click(f.document.querySelector('.ai-question'));
+    await f.input(q('Input'), '尚未得到回答的问题');
+    const pending = f.run('questionManager.send()');
+    await settle();
+    await f.click(q('Close'));
+    assert.equal(q('Pane').hidden, true);
+    assert.equal(signal.aborted, true);
+    finish({ ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: '迟到的回答' } }] }) });
+    await pending;
+    await f.click(f.document.querySelector('.ai-question'));
+    assert.equal(q('Input').value, '尚未得到回答的问题');
+    assert.doesNotMatch(q('Log').textContent, /迟到的回答/);
+  } finally { f.cleanup(); }
+});
+
+test('paper question citations open only supplied local PDF pages and keep generated markup inert', async () => {
+  const f = await ui();
+  const q = part => f.document.querySelector('#paperQuestion' + part);
+  const opened = [], sourceOptions = [];
+  const source = {
+    text: '第一页的研究方法。\f第二页的实验结果。', label: '本地 PDF 分页文本', truncated: false,
+    pages: [{ page: 1, text: '第一页的研究方法。' }, { page: 2, text: '第二页的实验结果。' }],
+    attachment: { id: 71, key: 'LOCALPDF', libraryID: 1, modified: 'fixture-revision-1' },
+  };
+  f.repo.paperSource = async (_, options) => { sourceOptions.push(options); return clone(source); };
+  f.repo.openPaperPage = async (row, evidence, page) => opened.push({ row, evidence, page });
+  const answer = '研究方法 [P1]；结果 [P2]。未提供的页 [P7]，嵌套标记 [[P2]]。' +
+    '<img src="x" onerror="throw 1"><a href="https://outside.example.test/">外链</a>';
+  f.window.fetch = async () => ({ ok: true,
+    text: async () => JSON.stringify({ choices: [{ message: { content: answer } }] }) });
+  try {
+    await f.click(f.document.querySelector('.ai-question'));
+    assert.equal(sourceOptions[0].pageReferences, true);
+    assert.equal(sourceOptions[0].mode, 'indexed');
+    assert.match(q('Source').textContent, /页码可跳转到本地 PDF.*文件页序/);
+    await f.input(q('Input'), '请说明研究方法 [P1]');
+    await f.run('questionManager.send()');
+    assert.equal(q('Log').querySelector('.user button'), null, 'user text never becomes a PDF control');
+    const buttons = [...q('Log').querySelectorAll('.assistant button')];
+    assert.deepEqual(buttons.map(button => button.textContent), ['PDF 第 1 页', 'PDF 第 2 页']);
+    assert.ok(buttons.every(button => button.type === 'button' && button.title.includes('文件页序')));
+    assert.match(q('Log').textContent, /\[P7\].*\[\[P2\]\]/);
+    assert.match(q('Log').textContent, /<img src=/);
+    assert.equal(q('Log').querySelector('img,a'), null, 'model text cannot create HTML or navigation links');
+    await f.click(buttons[1]);
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].row.key, 'PAPERKEY');
+    assert.deepEqual(opened[0].evidence, source);
+    assert.equal(opened[0].page, 2);
+    assert.equal(f.saves.length + f.batchSaves.length + f.importSaves.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('paper question history survives the same PDF evidence and resets when pages or attachment identity change', async () => {
+  const f = await ui();
+  const q = part => f.document.querySelector('#paperQuestion' + part);
+  const packets = [];
+  let source = {
+    text: '相同的合并全文', label: '本地 PDF', truncated: false,
+    pages: [{ page: 1, text: '方法' }, { page: 2, text: '结果' }],
+    attachment: { id: 71, key: 'LOCALPDF', libraryID: 1, modified: 'fixture-revision-1' },
+  };
+  f.repo.paperSource = async () => clone(source);
+  f.window.fetch = async (_, options) => {
+    const prompt = JSON.parse(options.body).messages[1].content;
+    packets.push(JSON.parse(prompt.slice(prompt.indexOf('{'))));
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: '方法见 [P1]。' } }] }) };
+  };
+  const ask = async question => {
+    await f.input(q('Input'), question);
+    await f.run('questionManager.send()');
+    return packets.at(-1);
+  };
+  try {
+    await f.click(f.document.querySelector('.ai-question'));
+    await ask('首轮问题');
+    await f.input(q('Input'), '尚未发送的追问');
+    await f.click(q('Close'));
+    await f.click(f.document.querySelector('.ai-question'));
+    assert.equal(q('Input').value, '尚未发送的追问');
+    assert.match(q('Log').textContent, /首轮问题/);
+    assert.equal((await ask('同一证据继续追问')).history.length, 1);
+
+    const changes = [
+      current => ({ ...current, pages: [{ page: 1, text: '方法' }, { page: 3, text: '结果' }] }),
+      current => ({ ...current, pages: [{ page: 1, text: '方法已更新' }, { page: 3, text: '结果' }] }),
+      current => ({ ...current, attachment: { ...current.attachment, modified: 'fixture-revision-2' } }),
+      current => ({ ...current, attachment: { ...current.attachment, id: 72, key: 'OTHERPDF' } }),
+    ];
+    for (const [index, change] of changes.entries()) {
+      source = change(source);
+      await f.input(q('Input'), '保留输入草稿');
+      await f.click(q('Refresh'));
+      assert.equal(q('Log').textContent, '', 'old answers no longer refer to this exact page map and attachment');
+      assert.equal(q('Input').value, '保留输入草稿');
+      assert.deepEqual((await ask('新证据问题 ' + index)).history, []);
+    }
+  } finally { f.cleanup(); }
+});
+
+test('paper questions without a verified local PDF mapping leave page tokens as text and explain the fallback', async () => {
+  const f = await ui();
+  const q = part => f.document.querySelector('#paperQuestion' + part);
+  const opened = [];
+  let source = { text: '没有分页的索引文本', label: '索引文本', truncated: false,
+    attachment: { id: 71, key: 'LOCALPDF', libraryID: 1, modified: 'fixture-revision-1' } };
+  f.repo.paperSource = async () => clone(source);
+  f.repo.openPaperPage = async (...args) => opened.push(args);
+  f.window.fetch = async () => ({ ok: true,
+    text: async () => JSON.stringify({ choices: [{ message: { content: '引用 [P1]，zotero://open-pdf/library/items/OTHERPDF?page=99' } }] }) });
+  try {
+    await f.click(f.document.querySelector('.ai-question'));
+    assert.match(q('Source').textContent, /无可靠分页.*不提供页码跳转/);
+    for (const localAttachment of [true, false]) {
+      if (!localAttachment) source = { text: '没有本地附件的文本', label: '论文文本', truncated: false,
+        pages: [{ page: 1, text: '无法绑定到附件的页文本' }] };
+      await f.click(q('Refresh'));
+      await f.input(q('Input'), '请引用证据');
+      await f.run('questionManager.send()');
+      assert.equal(q('Log').querySelector('button,a'), null);
+      assert.match(q('Log').textContent, /\[P1\]/);
+    }
+    assert.equal(opened.length, 0);
+    await f.input(q('Mode'), 'abstract', 'change');
+    assert.doesNotMatch(q('Source').textContent, /页码跳转/);
   } finally { f.cleanup(); }
 });
 
@@ -2010,6 +2549,147 @@ test('hidden filter controls retain their effect and a visible badge until expli
   } finally { f.cleanup(); }
 });
 
+function sortablePapers(base, firstID) {
+  return [
+    { title: 'Alpha', year: '2021', rating: 3 },
+    { title: 'Bravo', year: '', rating: null },
+    { title: 'Charlie', year: '2024', rating: 4 },
+    { title: 'Delta', year: '2022', rating: 5 },
+  ].map(({ title, year, rating }, index) => ({
+    ...base, title, year, rating, id: firstID + index, key: 'SORT000' + (firstID + index),
+    metadata: { year, ranking: rating == null ? '' : String(rating) },
+    values: C.blankValues(), highlights: {},
+  }));
+}
+const visibleTitles = area => [...area.querySelectorAll('tbody .paper-title')].map(button => button.textContent);
+
+test('Ranking is an opt-in column and the Ranking and Year headers toggle the displayed order', async () => {
+  const f = await ui();
+  try {
+    const rows = sortablePapers(f.row, 10);
+    f.repo.loadProject = async () => rows;
+    await f.run('reload()');
+    assert.equal(f.document.querySelector('[data-metadata="ranking"]'), null);
+    await f.click(f.document.querySelector('#displayOptions'));
+    await f.input(f.document.querySelector('[data-metadata-column="ranking"]'), true, 'change');
+    await f.input(f.document.querySelector('[data-metadata-column="year"]'), true, 'change');
+    await f.click(f.document.querySelector('#rg-display-save'));
+    const grid = f.document.querySelector('#grid');
+    const header = group => grid.querySelector(`[data-sort-group="${group}"]`);
+    assert.equal(grid.querySelector('td[data-metadata="ranking"] .rating-star[aria-pressed="true"]').dataset.rating, '3');
+    await f.click(header('ranking'));
+    assert.deepEqual(visibleTitles(grid), ['Delta', 'Charlie', 'Alpha', 'Bravo']);
+    assert.equal(header('ranking').closest('th').getAttribute('aria-sort'), 'descending');
+    assert.equal(f.document.querySelector('#sort').value, 'rankAsc');
+    await f.click(header('ranking'));
+    assert.deepEqual(visibleTitles(grid), ['Alpha', 'Charlie', 'Delta', 'Bravo']);
+    assert.equal(header('ranking').closest('th').getAttribute('aria-sort'), 'ascending');
+    await f.click(header('year'));
+    assert.deepEqual(visibleTitles(grid), ['Charlie', 'Delta', 'Alpha', 'Bravo']);
+    assert.equal(header('year').closest('th').getAttribute('aria-sort'), 'descending');
+    assert.equal(f.prefs().projects[PROJECT_A].sort, 'yearDesc');
+    assert.equal(header('ranking').closest('th').hasAttribute('aria-sort'), false);
+    await f.input(f.document.querySelector('#sort'), 'yearAsc', 'change');
+    assert.deepEqual(visibleTitles(grid), ['Alpha', 'Delta', 'Charlie', 'Bravo']);
+    assert.equal(grid.querySelectorAll('tbody tr:last-child [data-metadata="ranking"] .rating-star[aria-pressed="true"]').length, 0);
+
+    await f.click(f.document.querySelector('#displayOptions'));
+    await f.input(f.document.querySelector('[data-metadata-column="ranking"]'), false, 'change');
+    await f.click(f.document.querySelector('#rg-display-save'));
+    assert.equal(grid.querySelector('[data-metadata="ranking"]'), null);
+    await f.input(f.document.querySelector('#sort'), 'rankAsc', 'change');
+    assert.deepEqual(visibleTitles(grid), ['Delta', 'Charlie', 'Alpha', 'Bravo']);
+    assert.equal(f.saves.length + f.batchSaves.length + f.importSaves.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('manual star ratings synchronize the same paper across projects and rollback failed saves before clearing', async () => {
+  const saved = multiProjectPrefs();
+  saved.projects[PROJECT_A].display.metadataColumns = ['ranking'];
+  saved.projects[PROJECT_B].display.metadataColumns = ['ranking'];
+  const f = await ui({ saved });
+  try {
+    for (const row of [f.row, f.rowB]) { row.rating = 2; row.metadata = { ranking: '2' }; }
+    await selectBothProjects(f);
+    const control = project => projectGroup(f, project).querySelector('.rating-control');
+    const star = (project, rating) => control(project).querySelector(`.rating-star[data-rating="${rating}"]`);
+    const selected = project => [...control(project).querySelectorAll('.rating-star[aria-pressed="true"]')].map(button => button.dataset.rating);
+    for (const project of [PROJECT_A, PROJECT_B]) {
+      assert.equal(control(project).querySelectorAll('.rating-star').length, 5);
+      assert.deepEqual(selected(project), ['2']);
+      assert.equal((control(project).textContent.match(/[★☆]/g) || []).length, 5, 'the row has one set of star glyphs');
+    }
+    await f.click(star(PROJECT_B, 5));
+    assert.equal(f.run('state.project.id'), PROJECT_A);
+    assert.equal(f.ratingSaves.length, 1); assert.equal(f.ratingSaves[0].row.projectID, PROJECT_B);
+    assert.equal(f.ratingSaves[0].rating, 5); assert.equal(f.ratingSaves[0].expected, 2);
+    assert.equal(f.row.rating, 5); assert.equal(f.rowB.rating, 5);
+    assert.equal(f.row.metadata.ranking, '5'); assert.equal(f.rowB.metadata.ranking, '5');
+    assert.deepEqual(selected(PROJECT_A), ['5']); assert.deepEqual(selected(PROJECT_B), ['5']);
+    assert.equal(f.document.querySelector('#inlineValue'), null);
+
+    const saveRating = f.repo.saveRating;
+    let rejectSave;
+    f.repo.saveRating = async (...args) => {
+      const record = await saveRating(...args);
+      await new Promise((_, reject) => { rejectSave = reject; });
+      return record;
+    };
+    await f.click(star(PROJECT_A, 1));
+    assert.equal(f.run('state.saving'), true);
+    assert.equal(f.row.rating, 5); assert.equal(f.rowB.rating, 5, 'uncommitted rating is not copied into a peer');
+    await f.click(star(PROJECT_B, 3));
+    assert.equal(f.ratingSaves.length, 2, 'a pending commit blocks another rating request from the peer');
+    rejectSave(new Error('模拟评级保存失败')); await settle();
+    assert.equal(f.run('state.saving'), false);
+    assert.equal(f.row.rating, 5); assert.equal(f.rowB.rating, 5);
+    assert.deepEqual(selected(PROJECT_A), ['5']); assert.deepEqual(selected(PROJECT_B), ['5']);
+    assert.match(f.document.querySelector('#toast').textContent, /模拟评级保存失败/);
+    assert.equal(star(PROJECT_A, 1).disabled, false);
+
+    f.repo.saveRating = saveRating;
+    await f.click(control(PROJECT_A).querySelector('.rating-clear'));
+    assert.equal(f.ratingSaves.length, 3);
+    assert.equal(f.ratingSaves[2].rating, null); assert.equal(f.ratingSaves[2].expected, 5);
+    assert.equal(f.row.rating, null); assert.equal(f.rowB.rating, null);
+    assert.equal(f.row.metadata.ranking, ''); assert.equal(f.rowB.metadata.ranking, '');
+    assert.deepEqual(selected(PROJECT_A), []); assert.deepEqual(selected(PROJECT_B), []);
+    assert.equal(f.saves.length + f.batchSaves.length + f.importSaves.length + f.apiCalls.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('a header sorts only its owning project and a failed preference write preserves the list and inline draft', async () => {
+  const saved = multiProjectPrefs();
+  saved.projects[PROJECT_A].display.metadataColumns = ['year', 'ranking'];
+  saved.projects[PROJECT_B].display.metadataColumns = ['year', 'ranking'];
+  const f = await ui({ saved });
+  try {
+    const rowsA = sortablePapers(f.row, 20), rowsB = sortablePapers(f.rowB, 30);
+    f.repo.loadProject = async project => project.id === PROJECT_A ? rowsA : rowsB;
+    await selectBothProjects(f);
+    const headerB = () => projectGroup(f, PROJECT_B).querySelector('[data-sort-group="ranking"]');
+    await f.click(headerB());
+    assert.deepEqual(visibleTitles(projectGroup(f, PROJECT_A)), ['Alpha', 'Bravo', 'Charlie', 'Delta']);
+    assert.deepEqual(visibleTitles(projectGroup(f, PROJECT_B)), ['Delta', 'Charlie', 'Alpha', 'Bravo']);
+    assert.equal(f.run('state.project.id'), PROJECT_A);
+    assert.equal(f.document.querySelector('#sort').value, 'title');
+    assert.equal(f.prefs().projects[PROJECT_B].sort, 'rankAsc');
+    await f.run(`focusProject('${PROJECT_B}')`);
+    assert.equal(f.document.querySelector('#sort').value, 'rankAsc');
+    assert.deepEqual(visibleTitles(projectGroup(f, PROJECT_A)), ['Alpha', 'Bravo', 'Charlie', 'Delta']);
+    f.run(`Z.Prefs.set = () => { throw Error('模拟排序偏好失败'); }`);
+    await f.input(f.document.querySelector('#sort'), 'yearDesc', 'change');
+    assert.equal(f.document.querySelector('#sort').value, 'rankAsc');
+    assert.deepEqual(visibleTitles(projectGroup(f, PROJECT_B)), ['Delta', 'Charlie', 'Alpha', 'Bravo']);
+    assert.match(f.document.querySelector('#toast').textContent, /模拟排序偏好失败/);
+    await f.dblclick(projectCell(f, PROJECT_B, 'remarks'));
+    await f.input(f.document.querySelector('#inlineValue'), '还在编辑');
+    await f.click(headerB());
+    assert.equal(f.document.querySelector('#inlineValue').value, '还在编辑');
+    assert.equal(f.prefs().projects[PROJECT_B].sort, 'rankAsc');
+  } finally { f.cleanup(); }
+});
+
 test('panel state and header guidance persist across projects and reopening without changing field requirements', async () => {
   const f = await ui();
   let saved;
@@ -2174,5 +2854,203 @@ test('mindmap project switching does not scroll the hidden table viewport', asyn
     assert.equal(f.run('state.project.id'), PROJECT_B);
     assert.equal(f.run('mindmapManager.project.id'), PROJECT_B);
     assert.equal(results.scrollTop, 210); assert.equal(results.scrollLeft, 450);
+  } finally { f.cleanup(); }
+});
+
+const notePane = f => f.document.querySelector('#paperReadingPane');
+const noteButton = (f, label) => [...notePane(f).querySelectorAll('button')].find(button => button.textContent === label);
+const tabForExcerpts = f => [...notePane(f).querySelectorAll('button')].find(button => /^原文摘录/.test(button.textContent));
+async function openNotes(f, scope = f.document) {
+  await f.click(scope.querySelector('.rg-reading-toggle'));
+  assert.equal(notePane(f).hidden, false);
+}
+async function openExcerpts(f, scope) {
+  await openNotes(f, scope); await f.click(tabForExcerpts(f));
+}
+
+test('side pane collects PDF highlights, saves comments across project rows, copies and jumps', async () => {
+  const f = await ui({ saved: multiProjectPrefs() });
+  try {
+    const native = { type: 'highlight', isPDF: true, text: '原文第一句', page: 'iv', attachmentKey: 'PDF_KEY', key: 'H1' };
+    const annotations = [native, { ...native, key: 'H2', type: 'underline', text: '另一句话' },
+      { ...native, key: 'EBOOK', isPDF: false }, { ...native, key: 'IMAGE', type: 'image' }];
+    f.row.annotations = f.rowB.annotations = annotations;
+    const card = { id: 'C1', source: 'annotation', text: native.text, pageLabel: 'iv', pageIndex: 3,
+      comment: '', attachmentKey: 'PDF_KEY', annotationKey: native.key };
+    const jumps = [];
+    f.repo.addAnnotationExcerpts = async (_, selected) => { assert.deepEqual(Array.from(selected, a => a.key), ['H1']); return [card]; };
+    f.repo.updateExcerptComment = async (_, id, comment, expected) => {
+      assert.deepEqual([id, expected], ['C1', '']); return [{ ...card, comment }];
+    };
+    f.repo.openExcerpt = async (row, target) => jumps.push([row.key, target.id]);
+    f.run("Z.Utilities = { Internal: { copyTextToClipboard: text => { window.copied = text; } } }");
+    await selectBothProjects(f);
+    const [a,b] = [PROJECT_A, PROJECT_B].map(id => projectGroup(f, id));
+    const get = (container, label) => [...container.querySelectorAll('button')].find(button => button.textContent === label);
+    await openExcerpts(f, a);
+    const drawer = notePane(f);
+    assert.equal(f.document.querySelector('.rg-excerpt-row'), null);
+    await f.click(get(drawer, '从本篇高亮选择'));
+    assert.equal(drawer.querySelectorAll('input[type=checkbox]').length, 2);
+    await f.input(drawer.querySelector('input'), true, 'change');
+    await f.click(get(drawer, '收录所选'));
+    assert.equal(drawer.querySelector('blockquote').textContent, native.text);
+    assert.deepEqual(Array.from(f.rowB.excerpts, c => c.id), ['C1']);
+
+    await f.click(get(drawer, '写批注'));
+    await f.input(drawer.querySelector('textarea'), '可借鉴的表达');
+    f.window.ProjectLitMatrixUI.refreshExcerpts(f.row, [card]);
+    assert.equal(drawer.querySelector('textarea').value, '可借鉴的表达');
+    await f.click(get(drawer, '保存批注'));
+    assert.equal(f.rowB.excerpts[0].comment, '可借鉴的表达');
+    await openExcerpts(f, b);
+    assert.match(drawer.querySelector('.rg-excerpt-comment').textContent, /可借鉴的表达/);
+    await f.click(get(drawer, '复制原句')); assert.equal(f.window.copied, native.text);
+    await f.click(get(drawer, '跳回原文')); assert.deepEqual(jumps, [['PAPERKEY', 'C1']]);
+    await f.click(get(drawer, '从本篇高亮选择'));
+    assert.equal(drawer.querySelector('input').disabled, true);
+    await f.click(get(drawer, '取消'));
+    assert.equal(drawer.closest('table'), null);
+  } finally { f.cleanup(); }
+});
+
+test('manual excerpt drafts survive rendering and failure, and read-only rows allow only viewing', async () => {
+  const f = await ui();
+  try {
+    f.row.attachmentKey = 'PDF_KEY'; f.row.pdfURL = 'zotero://open-pdf/library/items/PDF_KEY';
+    let shouldFail = true, removed = false;
+    f.repo.addManualExcerpt = async (_, draft) => {
+      assert.equal(draft.page, 4); assert.equal(draft.text, 'manual excerpt');
+      if (shouldFail) throw new Error('保存失败，稍后重试');
+      return [{ id: 'M1', text: draft.text, pageIndex: 3, attachmentKey: 'PDF_KEY', comment: '' }];
+    };
+    f.repo.removeExcerpt = async (_, card) => { assert.equal(card.id, 'M1'); removed = true; return []; };
+    const button = name => noteButton(f, name);
+    await openExcerpts(f);
+    await f.click(button('粘贴原句'));
+    await f.input(f.document.querySelector('.rg-excerpt-form textarea'), 'manual excerpt');
+    await f.input(f.document.querySelector('.rg-excerpt-form input'), '4');
+    f.run('render()');
+    assert.equal(f.document.querySelector('.rg-excerpt-form textarea').value, 'manual excerpt');
+    await f.click(button('收录原句'));
+    assert.match(notePane(f).querySelector('.error').textContent, /保存失败/);
+    shouldFail = false;
+    await f.click(button('收录原句')); assert.match(f.document.querySelector('.rg-excerpt-card').textContent, /第 4 页/);
+    f.window.confirm = () => false;
+    await f.click(button('移除')); assert.equal(removed, false);
+    f.row.editable = false; await f.run('reload()');
+    assert.ok(button('复制原句')); assert.ok(button('跳回原文'));
+    assert.equal(button('写批注'), undefined); assert.equal(button('移除'), undefined);
+    f.row.editable = true; f.window.confirm = () => true; await f.run('reload()');
+    await f.click(button('移除')); assert.equal(removed, true);
+    assert.equal(f.row.excerpts.length, 0);
+  } finally { f.cleanup(); }
+});
+
+test('pasted quote can use a supplemental PDF and an embedded Zotero highlighter link', async () => {
+  const f = await ui();
+  try {
+    f.row.attachmentKey = 'FIRSTPDF'; f.row.pdfURL = 'zotero://open-pdf/library/items/FIRSTPDF';
+    f.row.excerptPDFs = [{ key:'FIRSTPDF', title:'正文' }, { key:'SECONDPF', title:'补充材料' }];
+    const link = 'zotero://open-pdf/library/items/SECONDPF?page=3&annotation=EXCERPT1';
+    const additions = [];
+    f.repo.addManualExcerpt = async (_, draft) => { additions.push({...draft}); return []; };
+    const button = name => noteButton(f, name);
+    await openExcerpts(f);
+    await f.click(button('粘贴原句'));
+    await f.input(f.document.querySelector('[aria-label="所属 PDF"]'), 'SECONDPF', 'change');
+    await f.input(f.document.querySelector('.rg-excerpt-form textarea'), '补充材料中的原句');
+    await f.input(f.document.querySelector('.rg-excerpt-form input'), '2');
+    await f.click(button('收录原句'));
+    assert.equal(additions[0].attachmentKey, 'SECONDPF'); assert.equal(additions[0].page, 2);
+    await f.click(button('粘贴原句'));
+    const input = f.document.querySelector('.rg-excerpt-form textarea');
+    const event = new f.window.Event('paste'); event.clipboardData = { getData: type => type === 'text/html' ? '<a href="' + link.replace('&','&amp;') + '">原文</a>' : '选中的话' };
+    input.dispatchEvent(event); await f.input(input, '选中的话');
+    assert.equal(f.document.querySelector('[aria-label="所属 PDF"]').disabled, true);
+    await f.click(button('收录原句')); assert.equal(additions[1].url, link);
+  } finally { f.cleanup(); }
+});
+
+test('a Markdown note stays with its paper while switching projects and AI panels, and writes only on save', async () => {
+  const f = await ui({ saved: multiProjectPrefs() });
+  try {
+    await selectBothProjects(f);
+    const a = projectGroup(f, PROJECT_A), b = projectGroup(f, PROJECT_B);
+    const changes = [];
+    f.repo.saveReadingMarkdown = async (row, text, expected) => {
+      changes.push({ key: row.key, text, expected }); return text;
+    };
+    await openNotes(f, a);
+    const editor = () => notePane(f).querySelector('#rg-reading-editor');
+    const source = '# 研究设计\n\n自己的说明。\n\n- 样本\n- 流程\n';
+    await f.input(editor(), source);
+    await f.click(a.querySelector('.ai-question'));
+    assert.equal(notePane(f).hidden, true);
+    assert.equal(f.document.querySelector('#paperQuestionPane').hidden, false);
+    await openNotes(f, b);
+    assert.equal(f.document.querySelector('#paperQuestionPane').hidden, true);
+    assert.equal(editor().value, source);
+    assert.equal(changes.length, 0);
+    await f.run('reload()');
+    assert.equal(editor().value, source);
+    await f.click(noteButton(f, '预览'));
+    const preview = () => notePane(f).querySelector('.rg-markdown-preview');
+    assert.equal(preview().querySelector('h1').textContent, '研究设计');
+    assert.equal(preview().querySelectorAll('li').length, 2);
+    await f.click(noteButton(f, '保存笔记'));
+    assert.deepEqual(changes, [{ key: f.row.key, text: source, expected: '' }]);
+    assert.equal(f.row.readingMarkdown, source);
+    assert.equal(f.rowB.readingMarkdown, source);
+    assert.equal(f.document.querySelectorAll('table .rg-reading-toggle').length, 2);
+    assert.equal(f.document.querySelector('.rg-excerpt-row'), null);
+  } finally { f.cleanup(); }
+});
+
+test('a concurrent note change preserves the local Markdown draft and current server text', async () => {
+  const f = await ui();
+  try {
+    f.row.readingMarkdown = '初稿'; await f.run('reload()');
+    await openNotes(f); await f.click(noteButton(f, '编辑'));
+    await f.input(notePane(f).querySelector('#rg-reading-editor'), '我的修改');
+    f.repo.saveReadingMarkdown = async (_row, markdown, expected) => {
+      assert.equal(markdown,'我的修改'); assert.equal(expected,'初稿'); throw new Error('正文已在另一处修改');
+    };
+    await f.click(noteButton(f, '保存笔记'));
+    assert.equal(notePane(f).querySelector('#rg-reading-editor').value, '我的修改');
+    assert.match(notePane(f).textContent, /另一处修改/);
+    f.row.readingMarkdown='另一个窗口编辑的版本'; await f.run('reload()');
+    assert.equal(f.row.readingMarkdown,'另一个窗口编辑的版本');
+    assert.equal(notePane(f).querySelector('#rg-reading-editor').value,'我的修改');
+  } finally { f.cleanup(); }
+});
+
+test('insert an excerpt at the caret between two note sections and save the Markdown with a keyboard shortcut', async () => {
+  const f = await ui();
+  try {
+    const quote = { id: 'QUOTE123', text: '原句正文', comment: '旧版批注', pageLabel: 'iii', pageIndex: 2, attachmentKey: 'PDF', annotationKey: 'ANN' };
+    f.row.excerpts = [quote];
+    const jumps = [], saves = [];
+    f.repo.openExcerpt = async (paper, card) => jumps.push([paper.key, card.id]);
+    f.repo.saveReadingMarkdown = async (paper, text, original) => { saves.push(original); return text; };
+    await openNotes(f);
+    const before = '## 来源\n\n', after = '\n\n## 我的说明\n原句和论点的关系。';
+    const editor = notePane(f).querySelector('#rg-reading-editor');
+    await f.input(editor, before + after);
+    editor.selectionStart = editor.selectionEnd = before.length;
+    await f.click(noteButton(f, '插入摘录')); await f.click(noteButton(f, '插入正文'));
+    const text = before + '[摘录](researchgrid:excerpt/QUOTE123)' + after;
+    assert.equal(notePane(f).querySelector('#rg-reading-editor').value, text);
+    assert.equal(saves.length, 0);
+    const e = new f.window.Event('keydown', {bubbles:true, cancelable:true});
+    Object.assign(e, { key: 's', metaKey: true });
+    notePane(f).querySelector('#rg-reading-editor').dispatchEvent(e); await settle();
+    assert.deepEqual(saves, ['']); assert.equal(f.row.readingMarkdown, text);
+    await f.click(noteButton(f, '预览'));
+    const preview = notePane(f).querySelector('.rg-markdown-preview');
+    assert.deepEqual([...preview.querySelectorAll('h2')].map(h => h.textContent), ['来源', '我的说明']);
+    assert.equal(preview.querySelector('blockquote').textContent, '原句正文');
+    await f.click(noteButton(f, '跳回原文'));
+    assert.deepEqual(jumps, [['PAPERKEY', 'QUOTE123']]);
   } finally { f.cleanup(); }
 });

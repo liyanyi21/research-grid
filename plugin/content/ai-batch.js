@@ -104,7 +104,8 @@
       this.syncControls();
     }
     eligibleFields(entry) {
-      return this.fields.filter(field => this.selected.has(field.id) && (this.overwriteExisting || !entry.expected[field.id].trim()));
+      return this.fields.filter(field => this.selected.has(field.id) && !entry.row.sharedEntries?.[field.id]?.versions?.length
+        && (this.overwriteExisting || !entry.expected[field.id].trim()));
     }
     async refreshConfig() {
       if (this.busy || !this.isOpen()) return false;
@@ -367,7 +368,7 @@
       this.dialog.replaceChildren(
         E("div", { class: "rg-batch-heading" }, E("h2", { id: "rg-batch-title" }, "批量 AI 总结"), this.closeButton),
         E("p", { class: "rg-batch-project" }, this.project.name),
-        E("p", { class: "rg-batch-hint" }, `已选择 ${this.entries.length} 篇文献。生成后逐篇核对，所选内容统一写入当前项目。`),
+        E("p", { class: "rg-batch-hint" }, `已选择 ${this.entries.length} 篇文献。生成后逐篇核对，所选字段写入文献分析笔记，并在各项目中同步显示。`),
         settings, fields,
         E("div", { class: "rg-batch-actions" }, E("button", { type: "button", id: "rg-batch-prepare", class: "rg-batch-input", onclick: this.safe(() => this.prepareSources()) }, "重新准备本地文本"), this.generateButton, this.retryButton, this.regenerateButton, this.cancelButton),
         E("p", { id: "rg-batch-status", class: "rg-batch-status", role: "status", "aria-live": "polite" }, this.status || ""),
@@ -411,7 +412,7 @@
     close(force = false) {
       if (this.saving) return false;
       if (this.generating || this.loading) this.cancelRequest();
-      if (!force && this.dirty() && !this.document.defaultView.confirm("放弃尚未写入的批量 AI 草稿？已保存的项目内容会保留。")) return false;
+      if (!force && this.dirty() && !this.document.defaultView.confirm("放弃尚未写入的批量 AI 草稿？已保存的文献分析会保留。")) return false;
       ++this.generation; this.controller?.abort(); this.controller = null;
       this.busy = this.loading = this.generating = false;
       this.dialog?.close(); return true;

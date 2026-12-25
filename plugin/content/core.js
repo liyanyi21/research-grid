@@ -244,7 +244,7 @@
     const active = fields.filter(f => !f.archived);
     const header = ["项目", "项目标识", "作者", "年份", "标题", "引用键", "标签",
       ...metadataColumns.map(column => `Zotero · ${column.label} [zotero:${column.id}]`), ...active.map(f => f.label),
-      "批注数量", "项目笔记链接", "文献链接", "原文链接"];
+      "批注数量", "分析笔记链接", "文献链接", "原文链接"];
     const data = rows.map(r => [projectName, projectKey, r.authors, r.year, r.title, r.citekey,
       (r.tags || []).join("; "), ...metadataColumns.map(column => r.metadata?.[column.id] || ""), ...active.map(f => r.values[f.id] || ""),
       r.annotations.length, r.noteURL || "", r.itemURL, r.pdfURL]);

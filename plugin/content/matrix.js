@@ -5,7 +5,7 @@ const Z = (() => {
   catch (_) { return window.opener?.Zotero || window.top?.Zotero; }
 })();
 const C = PLMCore;
-const repo = new PLMRepository(Z);
+const repo = new PLMRepository(Z, C, undefined, { sharedProjectFields: allFields, sharedFieldID });
 const PREF = "extensions.projectlitmatrix.ui";
 const $ = selector => document.querySelector(selector);
 const state = { projects: [], projectIDs: [], project: null, rows: [], shown: [], loading: false,
@@ -41,21 +41,39 @@ function prefs(project = state.project) {
     if (first) first.visible = true;
   }
   return { ...saved, fields, columns: fields.filter(f => !f.archived && f.visible).map(f => f.id),
-    display: RGDisplay.normalize(saved.display), recursive: saved.recursive !== false, sort: saved.sort || "title" };
+    display: RGDisplay.normalize(saved.display), recursive: saved.recursive !== false, sort: RGDisplay.normalizeSort(saved.sort) };
 }
 function allFields(project = state.project) { return prefs(project).fields; }
 function activeFields(project = state.project) { return allFields(project).filter(f => !f.archived); }
+function sharedFieldID(project, id) {
+  const aliases = state.preferences.sharedFieldAliases?.[project?.libraryID];
+  const target = aliases && Object.prototype.hasOwnProperty.call(aliases, id) ? aliases[id] : null;
+  return typeof target === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,119}$/.test(target)
+    && !["constructor", "prototype"].includes(target) ? target : id;
+}
+function initializeSharedFieldAliases() {
+  const saved = state.preferences.sharedFieldAliases;
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) return;
+  const sharedFieldAliases = RGFields.legacySharedAliases(state.projects.map(project => ({ ...project, fields: allFields(project) })));
+  const next = { ...state.preferences, sharedFieldAliases };
+  Z.Prefs.set(PREF, JSON.stringify(next), true);
+  state.preferences = next;
+}
 function savePrefs(patch = {}) {
   return saveProjectPrefs(state.project, patch);
 }
 function saveProjectPrefs(project, patch = {}) {
-  if (!project) return;
+  if (project) saveProjectsPrefs([[project, patch]]);
+}
+function saveProjectsPrefs(updates) {
+  const projects = { ...state.preferences.projects };
+  for (const [project, patch] of updates) projects[project.id] = { ...prefs(project), ...patch };
   const next = { ...state.preferences, lastProject: state.project?.id || null, lastProjectSelection: [...state.projectIDs],
-    projects: { ...state.preferences.projects, [project.id]: { ...prefs(project), ...patch } } };
+    projects };
   Z.Prefs.set(PREF, JSON.stringify(next), true);
   state.preferences = next;
-  const owner = state.projects.find(candidate => candidate.id === project.id);
-  if (owner) owner.fields = allFields(owner);
+  const changed = new Set(updates.map(([project]) => project.id));
+  for (const owner of state.projects) if (changed.has(owner.id)) owner.fields = allFields(owner);
 }
 const chromePanels = { filtersOpen: ["toggleFilters", "filtersPanel"], actionsOpen: ["toggleActions", "actionsPanel"], batchOpen: ["toggleBatch", "batchPanel"] };
 function chromePrefs() {
@@ -68,6 +86,22 @@ function syncFilterBadge() {
   $("#toggleFilters").dataset.active = String(count > 0);
   $("#toggleFilters").title = count ? "已启用搜索、分析状态或排序条件，展开可查看或清除" : "展开搜索、分析状态和排序";
   $("#clearFilters").disabled = !count;
+}
+function setProjectSort(project, sort, headerGroup) {
+  try {
+    if (!project || state.loading || state.saving || layoutBusy() || widthManager?.gesture) return;
+    if (state.editing) { toast("请先保存或取消正在编辑的字段。"); return; }
+    saveProjectPrefs(project, { sort: RGDisplay.normalizeSort(sort) });
+    render();
+    if (headerGroup) {
+      const heading = [...document.querySelectorAll("[data-sort-group]")].find(button =>
+        button.dataset.sortGroup === headerGroup && button.closest("table")?.dataset.widthProject === project.id);
+      heading?.focus({ preventScroll: true });
+    }
+  } finally {
+    $("#sort").value = prefs().sort;
+    syncFilterBadge();
+  }
 }
 function syncChrome() {
   const settings = chromePrefs();
@@ -89,13 +123,16 @@ let fieldManager;
 let displayManager;
 let projectPicker;
 let aiManager;
+let questionManager;
 let batchManager;
 let highlightManager;
 let tableManager;
 let templateExport;
 let widthManager;
+let rowHeightManager;
 let mindmapManager;
-function layoutBusy() { return !!mindmapManager?.busy; }
+let readingPane;
+function layoutBusy() { return !!(mindmapManager?.busy || rowHeightManager?.busy); }
 async function setView(view) {
   if (!["table", "mindmap"].includes(view) || state.loading || state.saving || layoutBusy()) return false;
   if (projectPicker?.isOpen() || displayManager?.isOpen() || fieldManager?.dialog?.open || aiManager?.isOpen()
@@ -103,7 +140,9 @@ async function setView(view) {
   if (state.editing && !closeEditor()) return false;
   const next = { ...state.preferences, viewMode: view };
   Z.Prefs.set(PREF, JSON.stringify(next), true); state.preferences = next; state.view = view;
-  highlightManager?.clear(); syncView(); syncSelection(); return true;
+  highlightManager?.clear(); syncView(); syncSelection();
+  if (state.pendingReload) scheduleReload();
+  return true;
 }
 function syncView() {
   const graph = state.view === "mindmap" && !!state.project && !state.loading && !state.loadError;
@@ -113,9 +152,12 @@ function syncView() {
   $("#viewTable").disabled = state.loading;
   $("#resetWidths").hidden = state.view !== "table";
   $("#resetWidths").disabled = !state.project || state.loading || state.saving;
+  $("#rowHeightSetting").hidden = $("#resetRowHeights").hidden = state.view !== "table";
+  $("#defaultRowHeight").disabled = $("#resetRowHeights").disabled = !state.project || state.loading || state.saving;
+  $("#defaultRowHeight").value = String(prefs().defaultRowHeight || "");
   $("#viewHint").textContent = state.view === "mindmap"
     ? `导图：${state.project?.name || "当前操作项目"} · 跟随当前筛选 · 拖动节点或空白处，双击字段编辑`
-    : "拖动表头右边缘调节列宽 · 双击边缘恢复默认";
+    : "拖表头右缘调列宽，拖左侧文献格底边调行高，双击恢复默认";
   $("#matrixView").hidden = graph;
   $("#results").classList.toggle("mindmap-results", graph);
   if (graph) {
@@ -141,16 +183,61 @@ function attachColumnWidths(table, project) {
   widthManager.attach(table, { projectID: project.id, columns, widths: prefs(project).columnWidths || {},
     onChange: widths => saveProjectPrefs(project, { columnWidths: widths }) });
 }
+function setRowHeightSettings(patch) {
+  if (!state.project || state.loading || state.saving || layoutBusy() || state.editing) {
+    $("#defaultRowHeight").value = String(prefs().defaultRowHeight || "");
+    if (state.editing) toast("请先保存或取消正在编辑的字段。");
+    return;
+  }
+  try { savePrefs(patch); }
+  finally { render(); }
+}
+function attachRowHeights(table, project, rows) {
+  if (!project || !rowHeightManager) return;
+  const settings = prefs(project);
+  rowHeightManager.attach(table, {
+    projectID: project.id, rows, heights: settings.rowHeights || {}, defaultHeight: settings.defaultRowHeight || null,
+    onChange: heights => saveProjectPrefs(project, { rowHeights: heights }),
+  });
+}
+function fieldSettings(fields) {
+  return { fields, columns: fields.filter(field => !field.archived && field.visible).map(field => field.id) };
+}
+function subprojectsOf(project) {
+  return RGProjectPicker.descendants(repo.projects(), project.id);
+}
+async function saveFieldsToSubprojects(fields, ids) {
+  const source = state.project;
+  const targets = new Map(subprojectsOf(source).map(project => [project.id, project]));
+  if (!ids.length || new Set(ids).size !== ids.length || ids.some(id => !targets.has(id))) {
+    throw new Error("所选子文件夹已变化。请重新打开项目字段并核对选择。");
+  }
+  const normalized = RGFields.normalize(fields);
+  // A child keeps the names used in its own historical notes.
+  const template = normalized.filter(field => !field.archived).map(field => ({ ...field, aliases: [] }));
+  const updates = [[source, fieldSettings(normalized)]];
+  for (const id of ids) {
+    const target = targets.get(id);
+    try {
+      updates.push([target, fieldSettings(RGFields.applyTemplate(allFields(target), template))]);
+    } catch (error) {
+      throw new Error(`无法应用到“${target.path || target.name}”。${error.message}`);
+    }
+  }
+  saveProjectsPrefs(updates);
+  await reload();
+  return { count: ids.length };
+}
 function showColumns() {
   if (!state.project || state.loading) return;
   if (projectPicker?.isOpen() || displayManager?.isOpen() || aiManager?.isOpen() || batchManager?.isOpen() || tableManager?.isOpen() || $("#templateDialog").open) { toast("请先关闭当前分类选择、显示选项、AI 或表格窗口。"); return; }
   if (!fieldManager) fieldManager = new RGFields.Manager({
     document, getProject: () => state.project, getFields: allFields,
     getTemplates: () => state.preferences.templates || [],
+    getSubprojects: subprojectsOf, saveToSubprojects: saveFieldsToSubprojects,
     beforeOpen: () => !state.editing || closeEditor(),
     saveFields: async fields => {
-      const normalized = RGFields.normalize(fields);
-      savePrefs({ fields: normalized, columns: normalized.filter(f => !f.archived && f.visible).map(f => f.id) });
+      savePrefs(fieldSettings(RGFields.normalize(fields)));
       await reload();
     },
     saveTemplates: async templates => {
@@ -192,7 +279,7 @@ async function showDisplayOptions() {
   });
   return displayManager.open();
 }
-async function generateAI({ config, project, fields, paper, source, signal }) {
+async function requestPaperAI({ config, messages, signal }) {
   const current = () => RGAI.normalizeConfig(new RGAI.ConfigStore(Z).getConfig());
   const snapshot = RGAI.normalizeConfig(config);
   const connectionSettings = value => {
@@ -207,50 +294,95 @@ async function generateAI({ config, project, fields, paper, source, signal }) {
   try { key = await Z.ProjectLitMatrix.credentials.getKey(RGAI.endpointFor(snapshot.baseURL)); }
   catch (_) { throw new Error("无法读取当前 API 地址的密钥，请到研矩设置检查密钥存储。"); }
   if (!unchanged()) throw new Error("API 设置已变化，请刷新设置后重试。");
-  const messages = RGAI.buildMessages({ project, fields, paper, source, summaryDetail: snapshot.summaryDetail });
-  const result = await RGAI.request(snapshot, key, messages, { signal, fetchImpl: (...args) => window.fetch(...args) });
+  return RGAI.request(snapshot, key, messages, { signal, fetchImpl: (...args) => window.fetch(...args) });
+}
+async function generateAI({ config, project, fields, paper, source, signal }) {
+  const messages = RGAI.buildMessages({ project, fields, paper, source, summaryDetail: config.summaryDetail });
+  const result = await requestPaperAI({ config, messages, signal });
   return RGAI.parseResult(result.content, fields);
 }
 function ownerProject(row) { return state.projects.find(project => project.id === row?.projectID) || state.project; }
 function rowKey(row) { return row.contextKey || String(row.id); }
 function viewProjects() { return state.projectIDs.map(id => state.projects.find(project => project.id === id)).filter(Boolean); }
 function activeRows(rows = state.rows) { return rows.filter(row => !row.projectID || row.projectID === state.project?.id); }
+function paperRows(paper) {
+  return state.rows.filter(row => row.id === paper?.id && row.key === paper?.key && row.libraryID === paper?.libraryID);
+}
+function refreshExcerpts(paper, excerpts) {
+  const peers = paperRows(paper);
+  for (const peer of peers) {
+    peer.excerpts = excerpts;
+    peer.excerptError = "";
+  }
+  if (peers.length) readingPane.refresh(peers[0]);
+}
+function makeRoomForReadingNote() {
+  if (state.loading || state.saving) return false;
+  if (questionManager?.isOpen()) {
+    if (questionManager.operation?.kind === "ask" && !window.confirm("停止当前 AI 回答，打开文献笔记？")) return false;
+    questionManager.close();
+  }
+  highlightManager?.clear();
+  return true;
+}
+function updateNoteLink(row, library, note) {
+  row.noteKey = note?.key || null;
+  row.noteURL = row.noteKey ? C.itemLink(library, row.noteKey) : "";
+}
+function updateRating(row, rating) {
+  row.rating = rating;
+  row.metadata = { ...row.metadata, ranking: rating == null ? "" : String(rating) };
+}
 function updateSavedRecord(project, record) {
-  const targets = new Set([record.row, ...state.rows.filter(r => r.id === record.row?.id && r.key === record.row?.key
-    && r.libraryID === record.row?.libraryID && (!r.projectID || r.projectID === project.id))]);
+  const peers = paperRows(record.row);
+  const targets = new Set([record.row, ...peers.filter(row => record.sharedEntries || !row.projectID || row.projectID === project.id)]);
   for (const target of targets) {
     if (!target) continue;
-    target.values = record.values;
-    target.highlights = record.highlights || {};
-    target.noteKey = record.note?.key || null;
-    target.noteURL = target.noteKey ? C.itemLink(project.library, target.noteKey) : "";
+    if (record.sharedEntries) {
+      const fields = allFields(ownerProject(target));
+      target.sharedEntries = record.sharedEntries;
+      target.values = Object.fromEntries(fields.map(field => [field.id, record.sharedEntries[field.id]?.value || ""]));
+      target.highlights = Object.fromEntries(fields.map(field => [field.id, record.sharedEntries[field.id]?.highlights || []]));
+    } else {
+      target.values = record.values;
+      target.highlights = record.highlights || {};
+    }
+    if (record.rating !== undefined) updateRating(target, record.rating);
+    updateNoteLink(target, project.library, record.note);
   }
+  return [...targets].filter(Boolean);
+}
+const CELL_SCROLLERS = ".matrix-table .rg-row-content, .matrix-table .cell-text, .matrix-table .metadata-text";
+function cellScrollKey(element) {
+  const cell = element.closest("td"), table = element.closest("table");
+  return JSON.stringify([table.dataset.widthProject, element.classList.contains("rg-row-content"), element.dataset.row || cell.dataset.row,
+    element.dataset.field || cell.dataset.field || `metadata:${cell.dataset.metadata}`]);
 }
 function readingPosition() {
   const results = $("#results"), cells = new Map();
-  for (const element of document.querySelectorAll(".matrix-table .cell-text, .matrix-table .metadata-text")) {
+  for (const element of document.querySelectorAll(CELL_SCROLLERS)) {
     if (!element.scrollTop && !element.scrollLeft) continue;
-    const cell = element.closest("td"), table = element.closest("table");
-    const key = JSON.stringify([table.dataset.widthProject, cell.dataset.row, cell.dataset.field || `metadata:${cell.dataset.metadata}`]);
-    cells.set(key, { top: element.scrollTop, left: element.scrollLeft });
+    cells.set(cellScrollKey(element), { top: element.scrollTop, left: element.scrollLeft });
   }
   return { top: results.scrollTop, left: results.scrollLeft, cells };
 }
 function restoreReadingPosition(position) {
-  for (const element of document.querySelectorAll(".matrix-table .cell-text, .matrix-table .metadata-text")) {
-    const cell = element.closest("td"), table = element.closest("table");
-    const key = JSON.stringify([table.dataset.widthProject, cell.dataset.row, cell.dataset.field || `metadata:${cell.dataset.metadata}`]);
-    const saved = position.cells.get(key);
+  for (const element of document.querySelectorAll(CELL_SCROLLERS)) {
+    const saved = position.cells.get(cellScrollKey(element));
     if (saved) { element.scrollTop = saved.top; element.scrollLeft = saved.left; }
   }
   $("#results").scrollTop = position.top;
   $("#results").scrollLeft = position.left;
 }
-function updateHighlightCell(row, fieldID) {
+function updateHighlightCells(rows, editedRow, fieldID) {
   const position = readingPosition();
+  const byKey = new Map(rows.map(row => [rowKey(row), row]));
+  const sharedID = sharedFieldID(ownerProject(editedRow), fieldID);
   for (const element of document.querySelectorAll(".matrix-table tbody .cell-text")) {
-    if (element.dataset.row !== rowKey(row) || element.dataset.field !== fieldID) continue;
-    element.replaceChildren(RGHighlights.render(document, row.values[fieldID] || "", row.highlights?.[fieldID] || []));
+    const row = byKey.get(element.dataset.row);
+    const id = element.dataset.field;
+    if (!row || sharedFieldID(ownerProject(row), id) !== sharedID) continue;
+    element.replaceChildren(RGHighlights.render(document, row.values[id] || "", row.highlights?.[id] || []));
   }
   restoreReadingPosition(position);
 }
@@ -314,7 +446,9 @@ async function showAI(row) {
   if (!state.project || state.loading || state.saving) return;
   if (projectPicker?.isOpen() || displayManager?.isOpen() || fieldManager?.dialog?.open || batchManager?.isOpen() || tableManager?.isOpen()) return;
   if (!aiManager) aiManager = new RGAIDialog.Manager({
-    document, getProject: row => row ? ownerProject(row) : state.project, getFields: row => activeFields(row ? ownerProject(row) : state.project),
+    document, getProject: row => row ? ownerProject(row) : state.project,
+    getFields: row => activeFields(row ? ownerProject(row) : state.project)
+      .filter(field => !row?.sharedEntries?.[field.id]?.versions?.length),
     beforeOpen: () => !state.editing || closeEditor(),
     getConfig: () => new RGAI.ConfigStore(Z).getConfig(),
     getSource: (paper, options) => repo.paperSource(paper, options),
@@ -323,7 +457,7 @@ async function showAI(row) {
     save: async (project, row, changes, expected, options = {}) => {
       state.saving = true;
       try {
-        const record = await repo.saveFields(project, row, changes, expected, options);
+        const record = await repo.saveFields({ ...project, fields: allFields(project) }, row, changes, expected, options);
         updateSavedRecord(project, { ...record, row });
         $("#saveStatus").textContent = "AI 草稿已写入所选项目字段";
         render();
@@ -336,6 +470,23 @@ async function showAI(row) {
     notify: toast,
   });
   return aiManager.open(row);
+}
+function showPaperQuestion(row, trigger) {
+  if (state.loading || state.saving || (readingPane?.isOpen() && !readingPane.close())) return;
+  highlightManager?.clear();
+  if (!questionManager) questionManager = new RGAIQuestion.Manager({
+    document,
+    getConfig: () => new RGAI.ConfigStore(Z).getConfig(),
+    getSource: (paper, options) => repo.paperSource(paper, options),
+    openSettings: () => Z.ProjectLitMatrix.openSettings(),
+    openOriginal: paper => repo.openPaper(paper),
+    openCitation: (paper, source, page) => repo.openPaperPage(paper, source, page),
+    ask: async ({ config, paper, source, question, history, signal }) => {
+      const messages = RGAI.buildQuestionMessages({ paper, source, question, history });
+      return (await requestPaperAI({ config, messages, signal })).content;
+    },
+  });
+  return questionManager.open(row, trigger);
 }
 let toastTimer;
 function toast(message) {
@@ -378,9 +529,11 @@ function setBusy(value) {
   $("#exportTemplate").disabled = value || !state.shown.length;
   $("#importTable").disabled = value || !state.project || !state.project.library.editable;
   $("#columns").disabled = value || !state.project;
+  $("#sort").disabled = value || !state.project;
   $("#viewTable").disabled = value;
   $("#viewMindmap").disabled = value || !state.project;
   $("#resetWidths").disabled = value || !state.project || state.saving;
+  $("#defaultRowHeight").disabled = $("#resetRowHeights").disabled = value || !state.project || state.saving;
   $("#results").setAttribute("aria-busy", String(value));
   syncDisplayControls();
 }
@@ -392,9 +545,9 @@ function syncControls() {
   $("#analysisState").value = p.analysisState || "all";
   syncProjectChoice(); renderProjectTabs();
   $("#projectHint").textContent = state.project
-    ? state.projectIDs.length > 1 ? `已选 ${state.projectIDs.length} 个分类，按项目分区保留分析。当前操作：${state.project.name}；字段、显示、批量 AI 与导入导出针对当前操作项目。`
-      : `${state.project.label} · 分析与备注只属于此项目${state.project.library.editable ? "" : " · 此文献库为只读"}`
-    : "在 Zotero 中选择分类，再点击“使用 Zotero 所选分类”。每个分类的分析与备注独立保存。";
+    ? state.projectIDs.length > 1 ? `已选 ${state.projectIDs.length} 个分类 · 同一文献的同一字段共享内容 · 当前操作项目 ${state.project.name}`
+      : `${state.project.label} · 同一文献的同一字段共享内容${state.project.library.editable ? "" : " · 此文献库为只读"}`
+    : "在 Zotero 中选择分类，再点击“使用 Zotero 所选分类”。同一文献的同一字段跨项目共享。";
   syncDisplayControls(); syncChrome();
 }
 function selectionLocked(ids, { fromPicker = false } = {}) {
@@ -482,6 +635,7 @@ async function reload({ reset = false } = {}) {
   highlightManager?.clear(); refreshChoices();
   if (!state.projectIDs.length) {
     state.project = null; state.rows = []; state.pendingReload = false;
+    readingPane.refreshRows(state.rows);
     setBusy(false); syncControls(); render(); return;
   }
   state.pendingReload = false; setBusy(true);
@@ -495,7 +649,7 @@ async function reload({ reset = false } = {}) {
     });
     const recursive = Object.fromEntries(projects.map(project => [project.id, prefs(project).recursive]));
     let rows = [];
-    if (repo.loadProjects) rows = await repo.loadProjects(projects, recursive);
+    if (repo.loadProjects) rows = await repo.loadProjects(projects, recursive, allFields);
     else for (const project of projects) {
       rows.push(...(await repo.loadProject(project, recursive[project.id])).map(row => Object.assign(row,
         { projectID: project.id, projectName: project.name, project })));
@@ -508,6 +662,7 @@ async function reload({ reset = false } = {}) {
       else delete row.contextKey;
       return row;
     });
+    readingPane.refreshRows(state.rows);
     const live = new Set(state.rows.map(rowIdentity));
     state.selected = new Set([...state.selected].filter(id => live.has(id)));
     setBusy(false); syncControls(); render();
@@ -523,6 +678,89 @@ async function reload({ reset = false } = {}) {
     if (generation === state.generation) { setBusy(false); if (state.pendingReload) scheduleReload(); }
   }
 }
+async function resolveSharedField(row, field, versions, selected) {
+  if (state.saving || state.loading || layoutBusy()) return;
+  if (state.editing) { toast("请先保存或取消正在编辑的字段。"); return; }
+  if (!row.editable || !state.rows.includes(row) || row.sharedEntries?.[field.id]?.versions !== versions) {
+    throw new Error("旧版本已变化，请刷新后核对。");
+  }
+  const project = ownerProject(row);
+  state.saving = true;
+  try {
+    const record = await repo.saveField({ ...project, fields: allFields(project) }, row, field.id, selected.value, "", {
+      highlights: selected.highlights, expectedHighlights: [], resolveShared: versions,
+    });
+    updateSavedRecord(project, { ...record, row });
+  } finally {
+    state.saving = false;
+    if (state.pendingReload) scheduleReload();
+  }
+  $("#saveStatus").textContent = "已设为共享内容";
+  render();
+}
+function sharedConflict(row, field, versions) {
+  return h("details", { class: "shared-conflict" },
+    h("summary", {}, `核对 ${versions.length} 个旧版本`),
+    ...versions.map(version => h("section", {},
+      h("p", { class: "shared-conflict-source" }, version.projectPath || version.projectName || "旧项目笔记"),
+      h("div", {}, RGHighlights.render(document, version.value, version.highlights || [])),
+      row.editable ? h("button", { type: "button", class: "set-shared-version",
+        title: "在所有项目使用这份内容，保留原有笔记",
+        onclick: safe(() => resolveSharedField(row, field, versions, version)) }, "设为共享内容") : null)));
+}
+const METADATA_SORT_GROUPS = { title: "title", creators: "author", year: "year",
+  publicationTitle: "venue", ranking: "ranking", dateAdded: "dateAdded" };
+function tableHeading(project, current, label, groupID, attributes = {}, source = null) {
+  const group = project && RGDisplay.SORT_GROUPS.find(entry => entry.id === groupID);
+  if (!group) return h("th", { scope: "col", ...attributes }, h("div", {}, label), source);
+  const { ascending, descending } = group;
+  const direction = current === ascending.id ? "ascending" : current === descending.id ? "descending" : null;
+  const preferRecent = groupID === "year" || groupID === "dateAdded";
+  const next = direction === "ascending" || (!direction && preferRecent) ? descending : ascending;
+  const shownDirection = groupID === "ranking" && direction ? (direction === "ascending" ? "descending" : "ascending") : direction;
+  return h("th", { scope: "col", ...attributes, "aria-sort": shownDirection },
+    h("button", { type: "button", class: "sort-header-button", "data-sort-group": groupID,
+      title: `按${group.label} ${next.label}`, "aria-label": `${label}，切换排序 ${next.label}`,
+      onclick: safe(() => setProjectSort(project, next.id, groupID)) }, label,
+    h("span", { class: "sort-indicator", "aria-hidden": "true" }, shownDirection === "ascending" ? "↑" : shownDirection === "descending" ? "↓" : "↕")),
+    source);
+}
+async function savePaperRating(row, rating) {
+  if (state.saving || state.loading || layoutBusy() || widthManager?.gesture) return;
+  if (state.editing) { toast("请先保存或取消正在编辑的字段。"); return; }
+  if (!row.editable || !state.rows.includes(row)) return;
+  const expected = row.rating ?? null;
+  if (rating === expected) return;
+  const project = ownerProject(row);
+  state.saving = true;
+  try {
+    const saved = await repo.saveRating(row, rating, expected);
+    for (const peer of paperRows(row)) {
+      updateRating(peer, saved.rating);
+      if (saved.note) updateNoteLink(peer, project.library, saved.note);
+    }
+  } finally {
+    state.saving = false;
+    if (state.pendingReload) scheduleReload();
+  }
+  $("#saveStatus").textContent = rating == null ? "已清除评分" : `已保存 ${rating} 星评分`;
+  render();
+  const controls = [...document.querySelectorAll(".rating-control")].find(control => control.dataset.ratingRow === rowKey(row));
+  controls?.querySelector(`[data-rating="${rating ?? 1}"]`)?.focus({ preventScroll: true });
+}
+function ratingControl(row) {
+  const rating = row.rating ?? null;
+  return h("div", { class: "rating-control", role: "group", "data-rating-row": rowKey(row),
+    "aria-label": rating == null ? "未评分" : `当前评分 ${rating} 星` },
+    h("span", { class: "rating-stars" }, ...[1, 2, 3, 4, 5].map(stars => h("button", {
+      type: "button", class: stars <= rating ? "rating-star filled" : "rating-star", "data-rating": stars,
+      "aria-label": `评为 ${stars} 星`, "aria-pressed": rating === stars ? "true" : "false", title: `评为 ${stars} 星`,
+      disabled: !row.editable, onclick: safe(() => savePaperRating(row, stars)),
+    }, stars <= rating ? "★" : "☆"))),
+    row.editable && rating != null ? h("button", { type: "button", class: "rating-clear",
+      title: "清除评分", "aria-label": "清除评分", onclick: safe(() => savePaperRating(row, null)),
+    }, "清除") : null);
+}
 function renderTable(table, project, shown) {
   const p = prefs(project);
   const fields = p.fields.filter(f => !f.archived && f.visible);
@@ -530,11 +768,14 @@ function renderTable(table, project, shown) {
   const widths = [320, ...metadata.map(column => column.width), ...fields.map(f => f.id === "remarks" ? 320 : 290)];
   table.style.width = `${widths.reduce((a, b) => a + b, 0)}px`;
   table.querySelector("colgroup").replaceChildren(...widths.map(width => h("col", { style: `width:${width}px` })));
-  table.querySelector("thead").replaceChildren(h("tr", {}, h("th", { scope: "col" }, "文献与原文"),
-    ...metadata.map(column => h("th", { scope: "col", class: "metadata-heading", "data-metadata": column.id,
-      title: "来自 Zotero 条目，只读；可在 Zotero 中编辑原条目" }, h("div", {}, column.label), h("span", { class: "metadata-source" }, "Zotero 条目信息"))),
+  const titleGroup = metadata.some(column => column.id === "title") ? null : "title";
+  table.querySelector("thead").replaceChildren(h("tr", {}, tableHeading(project, p.sort, "文献与原文", titleGroup),
+    ...metadata.map(column => tableHeading(project, p.sort, column.label, METADATA_SORT_GROUPS[column.id], {
+      class: "metadata-heading", "data-metadata": column.id,
+      title: column.id === "ranking" ? "个人星级评分，点击单元格内的星星评分" : "来自 Zotero 条目，只读；可在 Zotero 中编辑原条目",
+    }, h("span", { class: "metadata-source" }, column.id === "ranking" ? "个人星级评分" : "Zotero 条目信息"))),
     ...fields.map(f => h("th", { scope: "col", title: f.requirement || f.label }, h("div", {}, f.label), f.requirement ? h("div", { class: "field-requirement" }, f.requirement) : null))));
-  const fragment = document.createDocumentFragment();
+  const fragment = document.createDocumentFragment(), rowElements = [];
   for (const row of shown) {
     const checkbox = h("input", { type: "checkbox", "data-paper-select": rowIdentity(row),
       "aria-label": `选择文献：${row.title}`, onchange: event => {
@@ -543,26 +784,34 @@ function renderTable(table, project, shown) {
       } });
     checkbox.checked = state.selected.has(rowIdentity(row));
     const identity = h("td", { class: "identity" },
-      h("label", { class: "paper-select" }, checkbox, "选择文献"),
-      h("div", { class: "paper-author" }, `${row.authors || "作者未记录"}${row.year ? `（${row.year}）` : ""}`),
+      h("div", { class: "paper-byline" }, h("label", { class: "paper-select", title: "选择文献" }, checkbox),
+      h("div", { class: "paper-author" }, `${row.authors || "作者未记录"}${row.year ? `（${row.year}）` : ""}`)),
       h("button", { class: "paper-title", onclick: safe(() => repo.openPaper(row)), title: row.attachmentID ? "打开原文" : "在 Zotero 中定位文献" }, row.title),
-      h("div", { class: "citekey" }, row.citekey),
+      h("div", { class: "paper-reference" }, readingPane.toggle(row),
+        h("button", { class: "zotero-link", onclick: safe(() => repo.selectItem(row.id)) }, "Zotero 条目"),
+        h("div", { class: "citekey", title: row.citekey }, row.citekey)),
       state.projectIDs.length > 1 ? h("div", { class: "row-project" }, project.name) : null,
       h("div", { class: "tags", "data-project": project.id, hidden: !p.display.showTags }, ...row.tags.map(t => h("span", { class: "tag" }, t))),
       h("div", { class: "paper-actions" },
         h("button", { onclick: safe(() => repo.openPaper(row)) }, row.attachmentID ? "打开原文" : "定位文献"),
         h("button", { class: "ai-summary", onclick: safe(() => showAI(row)), title: "按当前项目字段生成 AI 草稿" }, "AI 总结"),
-        h("button", { onclick: () => showAnnotations(row), disabled: !row.annotations.length }, `批注 ${row.annotations.length}`),
-        h("button", { onclick: safe(() => repo.selectItem(row.id)) }, "Zotero 条目")),
+        h("button", { class: "ai-question", "aria-controls": "paperQuestionPane",
+          onclick: safe(event => showPaperQuestion(row, event.target)), title: "打开论文提问窗格" }, "AI 提问"),
+        h("button", { onclick: () => showAnnotations(row), disabled: !row.annotations.length }, `批注 ${row.annotations.length}`)),
       row.noteError ? h("p", { class: "error" }, row.noteError) : null,
       !row.editable && !row.noteError ? h("p", { class: "hint" }, row.paper.isAttachment() ? "独立附件：创建父条目后可填写分析" : "只读文献库") : null);
     const cells = fields.map(field => {
       const value = row.values[field.id] || "";
-      const td = h("td", { class: row.editable ? "analysis-cell" : "", tabindex: row.editable ? "0" : null,
+      const versions = row.sharedEntries?.[field.id]?.versions;
+      const conflicted = versions?.length > 0;
+      const editable = row.editable && !conflicted;
+      const td = h("td", { class: editable ? "analysis-cell" : "", tabindex: editable ? "0" : null,
         "data-row": rowKey(row), "data-field": field.id,
-        "aria-label": `${row.title} · ${field.label}${row.editable ? "，双击或按回车编辑" : ""}` },
-        value ? h("div", { class: "cell-text", "data-row": rowKey(row), "data-field": field.id }, RGHighlights.render(document, value, row.highlights?.[field.id] || [])) : h("span", { class: "placeholder" }, row.editable ? "双击填写…" : "—"));
-      if (row.editable) {
+        "aria-label": `${row.title} · ${field.label}${editable ? "，双击或按回车编辑" : ""}` },
+        conflicted ? sharedConflict(row, field, versions)
+          : value.trim() ? h("div", { class: "cell-text", "data-row": rowKey(row), "data-field": field.id }, RGHighlights.render(document, value, row.highlights?.[field.id] || []))
+            : h("span", { class: "placeholder" }, editable ? "双击填写…" : "—"));
+      if (editable) {
         td.append(h("button", { class: "expand-cell", title: "在弹窗中编辑长内容", onclick: safe(async event => {
           event.stopPropagation(); await openEditor(row, field, "modal");
         }) }, "展开编辑"));
@@ -576,37 +825,40 @@ function renderTable(table, project, shown) {
       }
       return td;
     });
-    const metadataCells = metadata.map(column => h("td", { class: "metadata-cell", "data-metadata": column.id, "data-row": rowKey(row),
-      "aria-label": `${row.title} · ${column.label}，Zotero 条目信息，只读` },
-      h("div", { class: "metadata-text" }, String(row.metadata?.[column.id] ?? "") || "—")));
-    fragment.append(h("tr", {}, identity, ...metadataCells, ...cells));
+    const metadataCells = metadata.map(column => {
+      const rating = column.id === "ranking";
+      return h("td", { class: "metadata-cell", "data-metadata": column.id, "data-row": rowKey(row),
+        "aria-label": `${row.title} · ${rating ? "个人星级评分" : column.label + "，Zotero 条目信息，只读"}` },
+        rating ? ratingControl(row) : h("div", { class: "metadata-text" }, String(row.metadata?.[column.id] ?? "") || "—"));
+    });
+    const element = h("tr", {}, identity, ...metadataCells, ...cells);
+    rowElements.push({ element, key: `${row.libraryID}:${row.key}`, contextKey: rowKey(row), label: row.title });
+    fragment.append(element);
   }
   table.querySelector("tbody").replaceChildren(fragment);
   attachColumnWidths(table, project);
+  attachRowHeights(table, project, rowElements);
 }
 function render() {
   if (state.editing) return;
+  if (rowHeightManager?.busy) { state.pendingReload = true; return; }
   const position = readingPosition();
   highlightManager?.clear();
   widthManager?.dispose();
-  const p = prefs();
-  const compare = (a, b) => {
-    if (p.sort === "yearDesc" || p.sort === "yearAsc") {
-      const diff = (Number(a.year) || 0) - (Number(b.year) || 0);
-      if (diff) return diff * (p.sort === "yearDesc" ? -1 : 1);
-    }
-    if (p.sort === "author") return a.authors.localeCompare(b.authors, "zh-CN") || a.title.localeCompare(b.title, "zh-CN");
-    return a.title.localeCompare(b.title, "zh-CN");
-  };
+  rowHeightManager?.dispose();
   const projects = viewProjects(), query = $("#search").value, analysis = $("#analysisState").value;
-  const groups = projects.map(project => ({ project, rows: C.filterRows(state.rows.filter(row => !row.projectID || row.projectID === project.id),
-    query, analysis, activeFields(project)).sort(compare) }));
+  const groups = projects.map(project => {
+    const sort = prefs(project).sort;
+    const rows = C.filterRows(state.rows.filter(row => !row.projectID || row.projectID === project.id),
+      query, analysis, activeFields(project)).sort((a, b) => RGDisplay.compareRows(sort, a, b));
+    return { project, rows };
+  });
   state.shown = groups.flatMap(group => group.rows);
   const multi = state.projectIDs.length > 1;
   const unique = new Set(state.shown.map(row => `${row.libraryID}:${row.key}`)).size;
   $("#status").textContent = state.loading ? "正在读取项目文献、笔记和批注…" : multi
-    ? `${projects.length} 个分类 · ${state.shown.length} / ${state.rows.length} 条项目记录 · ${unique} 篇文献 · 同篇文献按项目分别保留分析`
-    : state.project ? `${state.shown.length} / ${state.rows.length} 篇文献 · ${state.shown.reduce((n, row) => n + row.annotations.length, 0)} 条批注 · 包含未批注文献` : "请选择研究项目";
+    ? `${projects.length} 个分类 · ${state.shown.length} / ${state.rows.length} 条项目记录 · ${unique} 篇文献`
+    : state.project ? `${state.shown.length} / ${state.rows.length} 篇文献 · ${state.shown.reduce((n, row) => n + row.annotations.length, 0)} 条批注` : "请选择研究项目";
   $("#export").disabled = state.loading || !activeRows(state.shown).length;
   $("#exportTemplate").disabled = state.loading || !activeRows(state.shown).length;
   $("#importTable").disabled = state.loading || !state.project || !state.project.library.editable;
@@ -632,6 +884,9 @@ function render() {
   $("#empty").hidden = state.shown.length > 0;
   $("#empty").replaceChildren(h("h2", {}, state.loading ? "正在整理文献…" : !state.project ? "从一个研究项目开始" : state.rows.length ? "没有符合条件的文献" : "所选分类还没有文献"),
     h("p", {}, !state.project ? "点击研究项目，搜索并勾选需要的 Zotero 分类。" : state.rows.length ? "可以清空搜索或切换分析状态。" : "添加文献后点击刷新；子分类可通过上方开关包含。"));
+  if (!state.loading && !state.shown.length) {
+    $("#empty").append(h("button", { type: "button", class: "primary", onclick: safe(showProjectPicker) }, "选择研究项目"));
+  }
   renderProjectTabs(); syncDisplayControls(); syncSelection(); syncView(); syncChrome();
   restoreReadingPosition(position);
 }
@@ -660,6 +915,9 @@ function autoSizeInline() {
 }
 async function openEditor(row, field, mode = "inline") {
   if (state.saving || state.loading) return false;
+  if (row.sharedEntries?.[field.id]?.versions?.length) {
+    toast("请先在表格中核对旧版本并确定共享内容。"); return false;
+  }
   highlightManager?.clear();
   if (state.editing) {
     if (rowKey(state.editing.row) === rowKey(row) && state.editing.field.id === field.id) {
@@ -674,7 +932,7 @@ async function openEditor(row, field, mode = "inline") {
   state.editing = { row, field, project: { ...ownerProject(row), fields: allFields(ownerProject(row)) }, original, mode,
     originalHighlights, highlights: originalHighlights.map(range => ({ ...range })), textSnapshot: original };
   if (mode === "modal") {
-    prepareDialog(state.editing.original);
+    prepareDialog(original);
   } else {
     const cell = [...document.querySelectorAll(".matrix-table tbody td[data-field]")]
       .find(td => td.getAttribute("data-row") === rowKey(row) && td.getAttribute("data-field") === field.id);
@@ -690,7 +948,7 @@ async function openEditor(row, field, mode = "inline") {
         else if (event.key === "Tab") { event.preventDefault(); safe(() => saveAndMove(event.shiftKey ? -1 : 1))(); }
       } });
     input.value = state.editing.original;
-    cell.replaceChildren(...[input,
+    (cell.querySelector(".rg-row-content") || cell).replaceChildren(...[input,
       field.requirement ? h("p", { class: "inline-requirement" }, field.requirement) : null,
       h("div", { class: "inline-actions" },
         h("button", { id: "inlineSave", class: "primary", onclick: safe(saveEditor) }, "保存"),
@@ -722,7 +980,8 @@ function expandEditor() {
   syncEditorText();
   const value = editorValue();
   state.editing.mode = "modal";
-  state.editing.cell.replaceChildren(h("div", { class: "cell-text" }, value), h("span", { class: "placeholder" }, "正在弹窗中编辑…"));
+  const cell = state.editing.cell;
+  (cell.querySelector(".rg-row-content") || cell).replaceChildren(h("div", { class: "cell-text" }, value), h("span", { class: "placeholder" }, "正在弹窗中编辑…"));
   prepareDialog(value);
 }
 function collapseEditor() {
@@ -788,11 +1047,8 @@ async function saveEditor(event) {
   try {
     const saved = await repo.saveField(project, row, field.id, value, original,
       { highlights, expectedHighlights: originalHighlights });
-    row.values = saved.values;
-    row.highlights = saved.highlights || {};
-    row.noteKey = saved.note?.key || null;
-    row.noteURL = row.noteKey ? C.itemLink(project.library, row.noteKey) : "";
-    $("#saveStatus").textContent = "已保存到项目子笔记";
+    updateSavedRecord(project, { ...saved, row });
+    $("#saveStatus").textContent = "已保存到文献分析笔记";
     successful = true;
   } catch (e) { Z.logError(e); error.textContent = e.message || String(e); }
   finally {
@@ -915,10 +1171,42 @@ function scheduleReload() {
 }
 async function init() {
   if (!Z) throw new Error("无法连接 Zotero，请从 Zotero 工具菜单打开插件。");
-  readPrefs(); refreshChoices();
+  $("#sort").replaceChildren(...RGDisplay.SORT_GROUPS.map(group =>
+    h("optgroup", { label: group.label }, ...[group.ascending, group.descending].map(option =>
+      h("option", { value: option.id }, `${group.label} · ${option.label}`)))));
+  readPrefs(); refreshChoices(); initializeSharedFieldAliases();
+  $("#sort").value = prefs().sort;
+  $("#sort").disabled = !state.project;
   syncChrome();
   state.view = state.preferences.viewMode === "mindmap" ? "mindmap" : "table";
+  readingPane = new RGReadingPane({
+    h, repo, document, beforeOpen: makeRoomForReadingNote, notify: toast, confirm: message => window.confirm(message),
+    copy: text => Z.Utilities.Internal.copyTextToClipboard(text),
+    settled: () => { if (state.pendingReload) scheduleReload(); },
+    canWrite: () => {
+      if (!state.loading && !state.saving) return true;
+      toast("正在更新文献，请稍后再试。"); return false;
+    },
+    writeMarkdown: async (row, markdown, expected) => {
+      state.saving = true;
+      try {
+        const saved = await repo.saveReadingMarkdown(row, markdown, expected);
+        row.readingMarkdown = saved;
+        for (const peer of paperRows(row)) peer.readingMarkdown = saved;
+        return saved;
+      } finally { state.saving = false; }
+    },
+    write: async (row, save) => {
+      state.saving = true;
+      try { refreshExcerpts(row, await save()); }
+      finally { state.saving = false; }
+    },
+  });
   widthManager = new RGColumnWidths.Manager({ document, notify: toast });
+  rowHeightManager = new RGRowHeights.Manager({
+    document, notify: toast, canResize: () => !state.loading && !state.saving,
+    onSettled: () => { if (state.pendingReload) scheduleReload(); },
+  });
   mindmapManager = new RGMindmap.Manager({
     document, container: $("#mindmapView"), getProject: () => state.project,
     getRows: () => activeRows(state.shown), getFields: activeFields,
@@ -937,9 +1225,23 @@ async function init() {
     },
     onOpenPaper: row => repo.openPaper(row), onLocate: row => repo.selectItem(row.id), notify: toast,
   });
+  const syncService = () => {
+    const button = $("#serviceSettings");
+    try {
+      const { active, profiles } = new RGAI.ConfigStore(Z).read();
+      const config = profiles[active];
+      button.textContent = config ? RGAI.providerFor(active).name + " · " + config.model : "设置 AI 服务";
+      button.title = button.textContent + "  ·  打开研矩设置";
+    } catch (_) { button.textContent = "检查 AI 设置"; }
+  };
+  syncService();
+  window.addEventListener("focus", syncService);
+  $("#serviceSettings").addEventListener("click", safe(() => Z.ProjectLitMatrix.openSettings()));
   $("#viewTable").addEventListener("click", safe(() => setView("table")));
   $("#viewMindmap").addEventListener("click", safe(() => setView("mindmap")));
   $("#resetWidths").addEventListener("click", safe(resetColumnWidths));
+  $("#defaultRowHeight").addEventListener("change", safe(() => setRowHeightSettings({ defaultRowHeight: Number($("#defaultRowHeight").value) || null })));
+  $("#resetRowHeights").addEventListener("click", safe(() => setRowHeightSettings({ defaultRowHeight: null, rowHeights: {} })));
   for (const [key, [button]] of Object.entries(chromePanels)) {
     $("#" + button).addEventListener("click", safe(() => saveChrome({ [key]: !chromePrefs()[key] })));
   }
@@ -959,8 +1261,8 @@ async function init() {
       state.saving = true;
       try {
         const record = await repo.saveField({ ...project, fields: allFields(project) }, row, fieldID, value, expected, options);
-        updateSavedRecord(project, { ...record, row });
-        updateHighlightCell(row, fieldID); $("#saveStatus").textContent = "文字高亮已保存到项目笔记";
+        const updatedRows = updateSavedRecord(project, { ...record, row });
+        updateHighlightCells(updatedRows, row, fieldID); $("#saveStatus").textContent = "文字高亮已保存到文献分析笔记";
         return record;
       } finally { state.saving = false; if (state.pendingReload) scheduleReload(); }
     }, notify: toast,
@@ -991,7 +1293,7 @@ async function init() {
   let searchTimer;
   $("#search").addEventListener("input", () => { syncFilterBadge(); clearTimeout(searchTimer); searchTimer = setTimeout(() => { savePrefs({ search: $("#search").value }); render(); }, 150); });
   $("#analysisState").addEventListener("change", () => { savePrefs({ analysisState: $("#analysisState").value }); syncFilterBadge(); render(); });
-  $("#sort").addEventListener("change", () => { savePrefs({ sort: $("#sort").value }); syncFilterBadge(); render(); });
+  $("#sort").addEventListener("change", safe(() => setProjectSort(state.project, $("#sort").value)));
   $("#editCollapse").addEventListener("click", collapseEditor);
   $("#editForm").addEventListener("submit", event => { event.preventDefault(); safe(saveEditor)(); });
   for (const id of ["editCancel", "editClose"]) $("#" + id).addEventListener("click", () => closeEditor());
@@ -1001,7 +1303,7 @@ async function init() {
     if (!event.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); safe(saveEditor)(); }
   });
   window.addEventListener("beforeunload", event => {
-    if (state.saving || layoutBusy() || mindmapManager?.dirty() || (state.editing && editorDirty()) ||
+    if (state.saving || layoutBusy() || readingPane.hasDrafts() || mindmapManager?.dirty() || (state.editing && editorDirty()) ||
       (projectPicker?.isOpen() && (projectPicker.busy || projectPicker.dirty())) ||
       (displayManager?.isOpen() && (displayManager.busy || displayManager.dirty())) ||
       (fieldManager?.dialog?.open && (fieldManager.busy || fieldManager.dirty())) ||
@@ -1011,8 +1313,16 @@ async function init() {
   });
   const observerID = Z.Notifier.registerObserver({ notify: () => scheduleReload() },
     ["item", "item-tag", "collection", "collection-item"], "projectlitmatrix");
-  window.addEventListener("unload", () => { aiManager?.cancel(); batchManager?.cancel(); highlightManager?.dispose(); widthManager?.dispose(); mindmapManager?.dispose(); Z.Notifier.unregisterObserver(observerID); clearTimeout(reloadTimer); clearTimeout(toastTimer); clearTimeout(searchTimer); });
-  window.ProjectLitMatrixUI = { selectProject, selectProjects, reload, showFields: showColumns };
+  window.addEventListener("unload", () => { aiManager?.cancel(); questionManager?.abort(); batchManager?.cancel(); highlightManager?.dispose(); widthManager?.dispose(); rowHeightManager?.dispose(); mindmapManager?.dispose(); Z.Notifier.unregisterObserver(observerID); clearTimeout(reloadTimer); clearTimeout(toastTimer); clearTimeout(searchTimer); });
+  window.ProjectLitMatrixUI = { selectProject, selectProjects, reload, refreshExcerpts, showFields: showColumns,
+    canApplyPreferences: () => !state.loading && !state.editing && !state.saving && !layoutBusy()
+      && !mindmapManager?.dirty() && !readingPane.hasDrafts() && !document.querySelector("dialog[open]"),
+    applyPreferences() {
+      readPrefs();
+      for (const project of state.projects) project.fields = allFields(project);
+      scheduleReload();
+    },
+  };
   const query = new URLSearchParams(location.search);
   let requested = window.__plmRequestedProjects;
   if (!requested && query.get("projects")) {

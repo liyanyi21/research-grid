@@ -2,52 +2,65 @@
       xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
       xmlns:html="http://www.w3.org/1999/xhtml"
       onload="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.init();">
-  <groupbox>
-    <label><html:h2>文献矩阵</html:h2></label>
-    <description>按 Zotero 分类整理文献，为不同研究项目保存独立的分析与备注。</description>
-    <hbox>
-      <button id="research-grid-open-matrix" label="打开文献矩阵"
-              oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.openMatrix();" />
-    </hbox>
-    <description>显示字段、包含子分类和排序等偏好，可在文献矩阵中按项目调整。</description>
-    <description id="research-grid-preferences-error" role="alert" />
-  </groupbox>
-  <groupbox id="research-grid-feature-settings">
-    <label><html:h2>项目字段与模板</html:h2></label>
-    <description>为当前项目编辑字段名称、填写要求、显示顺序，也可以应用通用模板或保存自己的模板。</description>
-    <hbox><button id="research-grid-open-fields" label="编辑项目字段与模板"
-      oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.openFields();" /></hbox>
-    <description>先在 Zotero 主窗口选择项目分类。字段定义与模板保存在本机，分析和备注仍保存为 Zotero 项目笔记。</description>
-  </groupbox>
-  <groupbox id="research-grid-ai-settings">
-    <label><html:h2>AI 字段总结 · OpenAI 兼容接口</html:h2></label>
-    <description>为文献矩阵配置独立 API。选中论文后可按项目字段和填写要求生成草稿，确认后再写入。</description>
-    <label control="rg-ai-url" value="API 地址（基础地址或完整 chat/completions 地址）" />
-    <html:input id="rg-ai-url" type="url" placeholder="https://your-provider.example/v1" style="width:100%" />
-    <label control="rg-ai-model" value="模型名称" />
-    <html:input id="rg-ai-model" type="text" placeholder="填写服务商提供的模型 ID" style="width:100%" />
-    <label control="rg-ai-summary-detail" value="默认总结篇幅（每个字段）" />
-    <html:select id="rg-ai-summary-detail" style="width:100%">
-      <html:option value="brief">简约 · 1–2 句关键事实</html:option>
-      <html:option value="detailed">详细 · 3–5 项事实与结果</html:option>
-      <html:option value="comprehensive">全面 · 列全相关事实、条件与数据</html:option>
-    </html:select>
-    <description>只整理原文明确报告的客观事实，不添加个人解读。每次生成前也可在 AI 总结窗口调整篇幅。</description>
-    <label control="rg-ai-key" value="API Key" />
-    <html:input id="rg-ai-key" type="password" autocomplete="off" placeholder="留空保留已保存的密钥" style="width:100%" />
-    <description id="rg-ai-key-status">密钥按 API 地址分别保存在本机 Zotero 密码管理器，不读取其他插件的密钥。</description>
-    <hbox align="center"><label control="rg-ai-max-chars" value="原文最多发送字符数" /><html:input id="rg-ai-max-chars" type="number" min="1000" max="300000" step="1000" /></hbox>
-    <hbox align="center"><label control="rg-ai-timeout" value="请求超时（秒）" /><html:input id="rg-ai-timeout" type="number" min="5" max="600" /></hbox>
-    <hbox align="center"><label control="rg-ai-max-tokens" value="最大输出 token（0 使用服务商默认值）" /><html:input id="rg-ai-max-tokens" type="number" min="0" max="32768" /></hbox>
-    <hbox>
-      <button id="rg-ai-save" label="保存 API 设置" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.saveAIConfig();" />
-      <button id="rg-ai-test" label="测试连接" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.testAI();" />
-      <button id="rg-ai-cancel" label="取消测试" disabled="true" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.cancelAITest();" />
-      <button id="rg-ai-clear-key" label="清除已保存密钥" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.clearAIKey();" />
-      <button id="rg-ai-reset" label="清空 API 配置" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.clearAIConfig();" />
-    </hbox>
-    <description>测试连接只发送简短测试句，不发送论文。发送论文前会显示地址、模型和内容范围；服务商可能按调用计费。</description>
-    <description id="rg-ai-status" role="status" />
-  </groupbox>
-  <description>研矩 · ResearchGrid <html:span id="research-grid-version" /></description>
+  <html:div class="rgp">
+    <html:div class="rgp-top">
+      <html:div class="rgp-brand"><html:span class="rgp-mark"></html:span>研矩 <html:span id="research-grid-version" /></html:div>
+      <button id="research-grid-open-matrix" label="打开矩阵" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.openMatrix();" />
+      <button id="research-grid-open-fields" label="项目字段与模板" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.openFields();" />
+    </html:div>
+    <html:p id="research-grid-preferences-error" role="alert" />
+    <html:section id="research-grid-ai-settings">
+      <html:div class="rgp-heading"><html:h2>AI 服务</html:h2><html:span id="rg-ai-active" /></html:div>
+      <html:p>为每个平台单独保存模型与密钥。单篇总结、批量总结和论文提问共用默认平台。</html:p>
+      <html:div id="rg-ai-providers" role="group" aria-label="编辑平台配置" />
+      <html:label for="rg-ai-url">API 地址</html:label>
+      <html:input id="rg-ai-url" type="url" placeholder="https://your-provider.example/v1" autocomplete="off" />
+      <html:p id="rg-ai-preset-help" />
+      <html:label for="rg-ai-key">API Key</html:label>
+      <html:input id="rg-ai-key" type="password" autocomplete="off" placeholder="输入密钥，留空沿用当前地址已保存的密钥" />
+      <html:p id="rg-ai-key-status" role="status" />
+      <html:div class="rgp-pair">
+        <html:div><html:label for="rg-ai-model">模型 ID</html:label>
+          <html:input id="rg-ai-model" type="text" placeholder="填写服务商提供的模型 ID" autocomplete="off" /></html:div>
+        <html:div><html:label for="rg-ai-summary-detail">总结篇幅</html:label>
+          <html:select id="rg-ai-summary-detail">
+            <html:option value="brief">简约 · 1–2 句</html:option>
+            <html:option value="detailed">详细 · 3–5 项</html:option>
+            <html:option value="comprehensive">全面 · 按主题整理</html:option>
+          </html:select></html:div>
+      </html:div>
+      <html:div id="rg-ai-models" role="group" aria-label="常用模型" />
+      <html:details>
+        <html:summary>请求限制与配置管理</html:summary>
+        <html:div class="rgp-limits">
+          <html:div><html:label for="rg-ai-max-chars">原文字符上限</html:label><html:input id="rg-ai-max-chars" type="number" min="1000" max="300000" /></html:div>
+          <html:div><html:label for="rg-ai-timeout">超时秒数</html:label><html:input id="rg-ai-timeout" type="number" min="5" max="600" /></html:div>
+          <html:div><html:label for="rg-ai-max-tokens">输出 token 上限</html:label><html:input id="rg-ai-max-tokens" type="number" min="0" max="32768" /></html:div>
+        </html:div>
+        <html:p>输出上限填 0 时由平台决定。清空平台配置会保留密钥。</html:p>
+        <html:div class="rgp-buttons">
+          <button id="rg-ai-clear-key" label="清除当前地址密钥" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.clearAIKey();" />
+          <button id="rg-ai-reset" label="清空此平台配置" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.clearAIConfig();" />
+        </html:div>
+      </html:details>
+      <html:div class="rgp-buttons">
+        <button id="rg-ai-test" label="测试连接" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.testAI();" />
+        <button id="rg-ai-cancel" label="取消测试" disabled="true" hidden="true" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.cancelAITest();" />
+        <button id="rg-ai-save-only" label="仅保存" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.saveAIConfig(false);" />
+        <button id="rg-ai-save" label="保存并设为默认" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.saveAIConfig();" />
+      </html:div>
+      <html:p id="rg-ai-status" role="status" />
+      <html:p>测试只发送简短问候。生成时会向选定服务发送论文材料，可能产生费用。</html:p>
+    </html:section>
+    <html:section id="research-grid-mcp-settings">
+      <html:div class="rgp-heading"><html:h2>Codex 本地连接</html:h2><html:span>MCP</html:span></html:div>
+      <html:p id="rg-mcp-status" role="status" />
+      <html:p>开启后，本机同一用户的程序可查找分类、设置列、调用已保存的服务并写入空白格。执行中请保持 Zotero 开启。关闭连接会停止后续处理，保留已写入的内容。</html:p>
+      <html:div class="rgp-buttons">
+        <button id="rg-mcp-toggle" label="开启本地连接" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.toggleMCP();" />
+        <button id="rg-mcp-refresh" label="查看进度" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.refreshMCP();" />
+        <button id="rg-mcp-cancel" label="停止当前任务" disabled="true" oncommand="(Zotero_Preferences.getScope?.('research-grid-preferences') || window).ResearchGridPreferences.cancelMCP();" />
+      </html:div>
+    </html:section>
+  </html:div>
 </vbox>

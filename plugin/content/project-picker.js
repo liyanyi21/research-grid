@@ -46,6 +46,18 @@
     return { nodes, groups: [...groups.values()] };
   }
 
+  function descendants(projects, projectID) {
+    const { nodes } = makeTree(projects);
+    const stack = [...(nodes.get(projectID)?.children || [])].reverse();
+    const result = [];
+    while (stack.length) {
+      const node = stack.pop();
+      result.push({ id: node.id, name: node.name, path: node.path, label: node.label });
+      for (let index = node.children.length - 1; index >= 0; index--) stack.push(node.children[index]);
+    }
+    return result;
+  }
+
   class Manager {
     constructor(options) {
       this.options = options; this.document = options.document;
@@ -230,7 +242,7 @@
       finally { if (this.busy) this.setBusy(false); }
     }
   }
-  const api = { Manager };
+  const api = { Manager, descendants };
   root.RGProjectPicker = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

@@ -1,0 +1,42 @@
+/* Scoped to the plugin pane. Zotero inserts all pane styles in the same document. */
+#research-grid-preferences-content .rgp {
+  --rp-accent:#2254b5; --rp-soft:#edf3ff; --rp-text:#192b45; --rp-muted:#51627a;
+  --rp-border:#d7e0ec; --rp-paper:#fff; --rp-field:#f6f8fc; --rp-danger:#ab3535;
+  display:block; min-width:0; font:13px/1.5 -apple-system,"PingFang SC",system-ui,sans-serif;
+  color:var(--rp-text); padding:6px 3px 20px; max-width:780px;
+}
+@media(prefers-color-scheme:dark) {
+  #research-grid-preferences-content .rgp { --rp-accent:#a7c7ff; --rp-soft:#233858; --rp-text:#edf1fa; --rp-muted:#b0bed3;
+    --rp-border:#3d4b60; --rp-paper:#202836; --rp-field:#19212e; --rp-danger:#ffabab; }
+}
+#research-grid-preferences-content .rgp :is(section,input,select,button) { box-sizing:border-box; }
+#research-grid-preferences-content .rgp section { display:block; background:var(--rp-paper); padding:16px 18px; margin:12px 0 0; border:1px solid var(--rp-border); border-radius:13px; }
+#research-grid-preferences-content .rgp :is(.rgp-top,.rgp-heading,.rgp-brand,.rgp-buttons,#rg-ai-providers,#rg-ai-models) { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+#research-grid-preferences-content .rgp .rgp-brand { font-size:18px; font-weight:700; margin-right:auto; }
+#research-grid-preferences-content .rgp .rgp-mark { width:22px; height:22px; background:linear-gradient(to right,transparent 39%,#fff 39% 47%,transparent 47%),linear-gradient(transparent 39%,#fff 39% 47%,transparent 47%),#285dc6; border-radius:6px; }
+#research-grid-preferences-content #research-grid-version { font-size:11px; font-weight:500; color:var(--rp-muted); }
+#research-grid-preferences-content .rgp h2 { font-size:16px; margin:0 auto 0 0; color:var(--rp-text); }
+#research-grid-preferences-content .rgp .rgp-heading span { font-size:12px; color:var(--rp-accent); background:var(--rp-soft); padding:3px 9px; border-radius:20px; }
+#research-grid-preferences-content .rgp p { font-size:12px; line-height:1.55; color:var(--rp-muted); margin:6px 0 0; overflow-wrap:anywhere; }
+#research-grid-preferences-content .rgp p:empty { display:none; }
+#research-grid-preferences-content .rgp label { color:var(--rp-text); font-weight:550; font-size:12px; display:block; margin:12px 0 5px; }
+#research-grid-preferences-content .rgp :is(input,select) { display:block; width:100%; min-width:0; max-width:100%; height:34px; margin:0; font:inherit; border:1px solid var(--rp-border); background-color:var(--rp-paper); color:var(--rp-text); border-radius:7px; padding:4px 9px; }
+#research-grid-preferences-content .rgp input[readonly] { background:var(--rp-field); color:var(--rp-muted); }
+#research-grid-preferences-content .rgp .rgp-pair { display:grid; gap:12px; grid-template-columns:minmax(0, 1.6fr) minmax(140px,1fr); }
+#research-grid-preferences-content .rgp .rgp-limits { display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:10px; }
+#research-grid-preferences-content .rgp :is(.rgp-pair,.rgp-limits) > div { min-width:0; }
+#research-grid-preferences-content .rgp :is(.rgp-buttons,#rg-ai-providers) { margin-top:13px; }
+#research-grid-preferences-content .rgp button { appearance:none; margin:0; min-width:0; min-height:31px; padding:5px 10px; border-radius:7px; font:inherit; font-size:12px; color:var(--rp-text); border:1px solid var(--rp-border); background:var(--rp-paper); box-shadow:none; cursor:pointer; }
+#research-grid-preferences-content .rgp button:hover:not([disabled]),#research-grid-preferences-content .rgp button[aria-pressed="true"] { background:var(--rp-soft); color:var(--rp-accent); border-color:var(--rp-accent); }
+#research-grid-preferences-content .rgp button[aria-pressed="true"] { font-weight:650; }
+#research-grid-preferences-content .rgp button[disabled] { opacity:.55; cursor:default; }
+#research-grid-preferences-content .rgp #rg-ai-save { background:#2254b5; color:#fff; border-color:#2254b5; }
+#research-grid-preferences-content .rgp #rg-ai-save:hover { background:#163e92; }
+#research-grid-preferences-content .rgp #rg-ai-save-only { margin-inline-start:auto; }
+#research-grid-preferences-content .rgp #rg-ai-models button { color:var(--rp-accent); font-size:11px; border:0; background:var(--rp-soft); padding:3px 7px; margin-top:7px; min-height:24px; overflow-wrap:anywhere; }
+#research-grid-preferences-content .rgp #rg-ai-models button:hover { text-decoration:underline; }
+#research-grid-preferences-content .rgp details { border-block:1px solid var(--rp-border); margin:14px 0; padding:10px 0; }
+#research-grid-preferences-content .rgp summary { cursor:pointer; font-weight:550; color:var(--rp-muted); font-size:12px; }
+#research-grid-preferences-content .rgp :is(#rg-ai-status,#rg-mcp-status) { color:var(--rp-accent); font-weight:550; }
+#research-grid-preferences-content .rgp :is(#rg-ai-clear-key,#rg-ai-reset,#research-grid-preferences-error) { color:var(--rp-danger); }
+#research-grid-preferences-content .rgp :is(button,summary,input,select):focus-visible { outline:2px solid var(--rp-accent); outline-offset:2px; }

@@ -444,3 +444,95 @@ test('old AI settings acquire the brief default without resetting provider, limi
   assert.equal(f.keys.get(endpoint), 'synthetic-legacy-key');
   assert.equal(f.document.getElementById('rg-ai-key').value, '');
 });
+
+test('local automation settings show the current job, cancel only the displayed ID, and can opt out', async () => {
+  const f = preferences();
+  const calls = [];
+  let job = { state: 'idle' };
+  const api = f.Zotero.ProjectLitMatrix.mcp = {
+    enabled: false, status: () => job,
+    async setEnabled(enabled) { this.enabled = enabled; },
+    cancel(id) { calls.push(id); job = { ...job, state: 'cancelling' }; },
+  };
+  f.controller.init();
+  const button = f.document.getElementById('rg-mcp-toggle');
+  const status = f.document.getElementById('rg-mcp-status');
+  assert.match(status.textContent, /已关闭/);
+  await vm.runInContext(button.getAttribute('oncommand'), f.windowContext);
+  assert.equal(api.enabled, true);
+  job = { jobId: 'test', path: '文库 / 示例', state: 'running', processed: 1, total: 2, cells: 5, failed: 0 };
+  f.controller.refreshMCP();
+  assert.match(status.textContent, /1\/2 篇，写入 5 格/);
+  f.controller.cancelMCP();
+  assert.deepEqual(calls, ['test']);
+  assert.match(status.textContent, /正在停止/);
+  await f.controller.toggleMCP();
+  assert.equal(api.enabled, false);
+});
+
+test('saved platform profiles keep legacy settings, separate secrets and route each connection test', async () => {
+  const f = preferences(), c = f.controller;
+  const field = name => f.document.getElementById('rg-ai-' + name);
+  const legacy = { baseURL: 'https://gateway.example/v1', model: 'previous-model' };
+  f.savedPrefs.set(f.context.RGAI.CONFIG_PREF, JSON.stringify(legacy));
+  c.init();
+  const requests = [];
+  f.window.fetch = async (url, options) => {
+    requests.push([url, options.headers.Authorization, JSON.parse(options.body).model]);
+    return { ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'OK' } }] }) };
+  };
+  const targets = [
+    ['deepseek', 'https://api.deepseek.com/chat/completions'],
+    ['qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'],
+    ['kimi', 'https://api.moonshot.cn/v1/chat/completions'],
+    ['siliconflow', 'https://api.siliconflow.cn/v1/chat/completions'],
+  ];
+  for (const [id, url] of targets) {
+    await c.selectPlatform(id);
+    assert.equal(field('url').readOnly, true);
+    assert.equal(field('key').value, '');
+    const model = field('model').value;
+    assert.ok(model);
+    field('key').value = 'synthetic-secret-' + id;
+    await c.saveAIConfig(false);
+    assert.equal(field('key').value, '');
+    assert.equal(c.store().getConfig().model, legacy.model);
+    await c.testAI();
+    assert.deepEqual(requests.at(-1), [url, 'Bearer synthetic-secret-' + id, model]);
+  }
+  assert.equal(f.keys.size, 4);
+  assert.ok(!JSON.stringify([...f.savedPrefs]).includes('synthetic-secret'));
+  await c.selectPlatform('deepseek');
+  field('model').value = 'another-model';
+  await c.saveAIConfig();
+  assert.equal(c.store().getConfig().model, 'another-model');
+  assert.equal(c.store().getConfig('custom').model, legacy.model);
+  await c.selectPlatform('kimi');
+  await c.clearAIConfig();
+  assert.throws(() => c.store().getConfig('kimi'), /尚未配置/);
+  assert.equal(c.store().read().active, 'deepseek');
+  assert.equal(f.keys.size, 4);
+});
+
+test('changing an endpoint or switching platforms clears typed credentials, fixed URLs are enforced', async () => {
+  const f = preferences(), c = f.controller;
+  c.init();
+  const url = f.document.getElementById('rg-ai-url'), key = f.document.getElementById('rg-ai-key');
+  key.value = 'unsaved';
+  url.value = 'https://changed.example/v1';
+  url.dispatchEvent(new f.document.defaultView.Event('input', { bubbles: true }));
+  assert.equal(key.value, '');
+  key.value = 'new-unsaved';
+  f.window.confirm = () => false;
+  await c.selectPlatform('deepseek');
+  assert.equal(c.providerID, 'custom');
+  f.window.confirm = () => true;
+  await c.selectPlatform('deepseek');
+  assert.equal(key.value, '');
+  url.value = 'https://changed.example/v1';
+  key.value = 'secret';
+  await c.saveAIConfig();
+  assert.match(f.status(), /固定地址/);
+  assert.equal(f.keys.size, 0);
+  assert.equal(f.savedPrefs.size, 0);
+});

@@ -6,6 +6,8 @@ const PLM_WINDOW = "zotero:projectlitmatrix";
 const PLM_STATE = "__projectLitMatrix";
 var chromeHandle = null;
 var preferencePaneID = null;
+var unregisterReaderExcerpts = null;
+var mcpBridge = null;
 
 function install() {}
 function uninstall() {}
@@ -24,14 +26,63 @@ async function startup({ rootURI, id, version }) {
   Zotero.ProjectLitMatrix = { open: openMatrix, openFields: win => openMatrix(win, { fields: true }), version,
     credentials: credentialScope.RGCredentials.create({ Services, Components }),
     openSettings: () => Zotero.Utilities.Internal.openPreferences("research-grid-preferences") };
+  if (Zotero.Reader?.registerEventListener) {
+    const readerScope = {};
+    Services.scriptloader.loadSubScript(rootURI + "content/reader-excerpts.js", readerScope);
+    let storage;
+    unregisterReaderExcerpts = readerScope.RGReaderExcerpts.register(Zotero, id, (attachmentID, selection, doc) => {
+      if (!storage) {
+        // Both classic scripts export to globalThis. A real global keeps their exports together.
+        const scope = new Components.utils.Sandbox(Services.scriptSecurityManager.getSystemPrincipal(),
+          { sandboxName: "ResearchGrid PDF excerpts" });
+        for (const script of ["core.js", "repository.js"]) Services.scriptloader.loadSubScript(rootURI + "content/" + script, scope);
+        storage = scope;
+      }
+      const Parser = Zotero.getMainWindow()?.DOMParser || doc.defaultView.DOMParser;
+      return new storage.PLMRepository(Zotero, storage.PLMCore, Parser).addReaderExcerpt(attachmentID, selection);
+    }, ({ row, excerpts }) => Services.wm.getMostRecentWindow(PLM_WINDOW)?.ProjectLitMatrixUI?.refreshExcerpts?.(row, excerpts));
+  }
   preferencePaneID = await Zotero.PreferencePanes.register({
     pluginID: id,
     id: "research-grid-preferences",
     label: "研矩",
     src: rootURI + "content/preferences.xhtml",
+    stylesheets: [rootURI + "content/preferences.css"],
     scripts: [rootURI + "content/ai.js", rootURI + "content/preferences.js"],
   });
   for (const win of Zotero.getMainWindows()) addToWindow(win);
+  if (typeof IOUtils !== "undefined" && typeof PathUtils !== "undefined") {
+    try { await setupMCP(rootURI, version); }
+    catch (error) { Zotero.logError(error); }
+  }
+}
+
+async function setupMCP(rootURI, version) {
+  const scope = new Components.utils.Sandbox(Services.scriptSecurityManager.getSystemPrincipal(), {
+    sandboxName: "ResearchGrid local jobs", wantGlobalProperties: ["URL", "crypto", "DOMParser"],
+  });
+  for (const script of ["core", "fields", "repository", "ai", "mcp-jobs", "mcp-bridge"]) {
+    Services.scriptloader.loadSubScript(rootURI + "content/" + script + ".js", scope);
+  }
+  const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
+  function Controller() { return new (Zotero.getMainWindow().AbortController)(); }
+  const jobs = new scope.RGMCPJobs({
+    Zotero, Parser: scope.DOMParser, uuid, Controller, matrix: () => Services.wm.getMostRecentWindow(PLM_WINDOW),
+    transport: { fetchImpl: (...args) => Zotero.getMainWindow().fetch(...args), AbortControllerImpl: Controller,
+      setTimeoutImpl: setTimeout, clearTimeoutImpl: clearTimeout },
+  });
+  mcpBridge = new scope.RGMCPBridge({
+    io: IOUtils, paths: PathUtils, profile: PathUtils.profileDir, uuid, version, setTimeout, clearTimeout,
+    isSymlink: path => Zotero.File.pathToFile(path).isSymlink(),
+    dispatch: (method, params) => jobs.dispatch(method, params), stopJobs: () => jobs.stop(),
+  });
+  Zotero.ProjectLitMatrix.mcp = {
+    get enabled() { return !!mcpBridge?.enabled; },
+    setEnabled: value => mcpBridge.setEnabled(value),
+    status: () => jobs.status({}),
+    cancel: jobId => jobs.cancel({ jobId }),
+  };
+  await mcpBridge.init();
 }
 
 function onMainWindowLoad({ window }) { addToWindow(window); }
@@ -124,7 +175,11 @@ function openMatrix(win, options = {}) {
 }
 
 function shutdown(data, reason) {
-  if (reason === APP_SHUTDOWN) return;
+  const closing = mcpBridge?.shutdown();
+  mcpBridge = null;
+  if (reason === APP_SHUTDOWN) return closing;
+  unregisterReaderExcerpts?.();
+  unregisterReaderExcerpts = null;
   if (preferencePaneID) {
     Zotero.PreferencePanes.unregister(preferencePaneID);
     preferencePaneID = null;
@@ -135,4 +190,5 @@ function shutdown(data, reason) {
   chromeHandle?.destruct();
   chromeHandle = null;
   Services.obs.notifyObservers(null, "chrome-flush-caches");
+  return closing;
 }

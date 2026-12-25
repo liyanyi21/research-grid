@@ -65,6 +65,11 @@ function fakeSelection(startNode, startOffset, endNode, endOffset) {
     } };
   return { rangeCount: 1, isCollapsed: false, getRangeAt: () => range };
 }
+function paletteGeometry(f, width = 800, height = 600) {
+  Object.defineProperties(f.doc.documentElement, { clientWidth: { value: width }, clientHeight: { value: height } });
+  Object.defineProperties(f.manager.root, { offsetWidth: { value: 170 }, offsetHeight: { value: 36 } });
+  f.cell.getBoundingClientRect = () => ({ left: 30, right: 740, top: 10, bottom: 590 });
+}
 
 test('highlight rendering preserves plain multiline Unicode and never interprets source HTML or styles', () => {
   const { document: doc } = document();
@@ -101,6 +106,72 @@ test('native selection offsets use UTF-16 text across nested spans and reject cr
   assert.equal(H.readSelection(fakeSelection(first, 0, b.lastChild, 1)), null);
   assert.equal(H.readSelection({ ...fakeSelection(first, 0, last, 1), rangeCount: 2 }), null);
   assert.equal(H.readSelection({ ...fakeSelection(first, 0, last, 1), isCollapsed: true }), null);
+});
+
+test('the palette anchors to the top selected line and falls below a selection near the top edge', () => {
+  const f = fixture();
+  paletteGeometry(f);
+  const selection = fakeSelection(f.cell.firstChild, 0, f.cell.firstChild, 4);
+  let rects = [{ left: 300, right: 430, top: 120, bottom: 144 }, { left: 300, right: 500, top: 145, bottom: 168 }];
+  selection.getRangeAt().getClientRects = () => rects;
+  assert.equal(f.manager.captureSelection(selection), true);
+  assert.equal(f.manager.root.style.left, '260px');
+  assert.equal(f.manager.root.style.top, '78px');
+  rects = [{ left: 754, right: 820, top: -5, bottom: 15 }, { left: 754, right: 806, top: 17, bottom: 37 }];
+  f.manager.position();
+  assert.equal(f.manager.root.style.left, '622px', 'stick to the right viewport margin');
+  assert.equal(f.manager.root.style.top, '43px', 'stay below all visible selected text if there is no space above');
+});
+
+test('scrolling a nested cell moves the palette and temporarily hides it when the range is clipped', () => {
+  const f = fixture();
+  paletteGeometry(f);
+  const viewport = f.doc.querySelector('#target');
+  viewport.getBoundingClientRect = () => ({ left: 80, right: 640, top: 100, bottom: 360 });
+  const selection = fakeSelection(f.cell.firstChild, 0, f.cell.firstChild, 4);
+  const range = selection.getRangeAt();
+  let top = 145;
+  range.getClientRects = () => [{ left: 310, right: 550, top, bottom: top + 24 }];
+  const priorStyle = f.window.getComputedStyle;
+  f.window.getComputedStyle = node => node === viewport ? { overflowX: 'auto', overflowY: 'auto' } : {};
+  try {
+    assert.equal(f.manager.captureSelection(selection), true);
+    assert.equal(f.manager.root.style.top, '103px');
+    top = 110;
+    viewport.dispatchEvent(new f.window.Event('scroll', { bubbles: true }));
+    assert.equal(f.manager.root.style.top, '68px');
+    top = 50;
+    viewport.dispatchEvent(new f.window.Event('scroll', { bubbles: true }));
+    assert.equal(f.manager.root.hidden, true);
+    assert.equal(f.manager.snapshot.range, range);
+    assert.equal(f.cleared(), 0);
+    top = 195;
+    viewport.dispatchEvent(new f.window.Event('scroll', { bubbles: true }));
+    assert.equal(f.manager.root.hidden, false);
+    assert.equal(f.manager.root.style.top, '153px');
+  } finally { f.window.getComputedStyle = priorStyle; f.manager.dispose(); }
+});
+
+test('the palette waits for mouseup while selecting and Escape dismisses it without clearing the selection', () => {
+  const f = fixture();
+  const selection = fakeSelection(f.cell.firstChild, 0, f.cell.firstChild, 4);
+  f.manager.options.getSelection = () => selection;
+  const dispatch = (target, type, props = {}) => {
+    const event = new f.window.Event(type, { bubbles: true, cancelable: true });
+    Object.assign(event, props);
+    target.dispatchEvent(event);
+  };
+  dispatch(f.cell, 'mousedown', { button: 0 });
+  dispatch(f.doc, 'selectionchange');
+  assert.equal(f.manager.root.hidden, true);
+  dispatch(f.cell, 'mouseup');
+  assert.equal(f.manager.root.hidden, false);
+  dispatch(f.cell, 'keydown', { key: 'Escape' });
+  dispatch(f.cell, 'keyup', { key: 'Escape' });
+  assert.equal(f.manager.root.hidden, true);
+  assert.equal(f.saved.length, 0);
+  dispatch(f.cell, 'keyup', { key: 'ArrowRight', shiftKey: true });
+  assert.equal(f.manager.root.hidden, false, 'keyboard selection still opens the palette');
 });
 
 test('clicking a color immediately saves the displayed selection with a stable format snapshot', async () => {

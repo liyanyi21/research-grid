@@ -16,7 +16,7 @@
   names("itemKey", ["文献Key", "文献键", "条目Key", "条目键", "Zotero Key", "itemKey", "item key"]);
   names("title", ["标题", "题名", "论文标题", "论文名称", "文献标题", "文献名称", "title", "paper title", "article title", "论文", "文献"]);
   names("citekey", ["引用键", "citekey", "citation key", "citationKey", "BibTeX key"]);
-  const KNOWN_IGNORED = new Set(["项目", "项目名", "project", "project name", "作者", "authors", "author", "年份", "year", "标签", "tags", "批注数量", "annotation count", "项目笔记链接", "note link", "原文链接", "pdf link", "doi", "url", "序号", "编号"].map(headerNorm));
+  const KNOWN_IGNORED = new Set(["项目", "项目名", "project", "project name", "作者", "authors", "author", "年份", "year", "标签", "tags", "批注数量", "annotation count", "项目笔记链接", "分析笔记链接", "note link", "原文链接", "pdf link", "doi", "url", "序号", "编号"].map(headerNorm));
   function error(message) { throw new Error(message); }
   function activeFields(fields) {
     if (!Array.isArray(fields)) error("项目字段配置无效。");
@@ -247,10 +247,12 @@
         if (matches.length !== 1) error("当前标识匹配到多篇文献，无法唯一确定，请使用文献链接。");
         const target = result.target = matches[0];
         const changes = [], expected = [], expectedHighlights = [];
+        let conflicted = 0;
         for (const { index, id } of fieldColumns) {
           const incoming = record.cells[index];
           const old = Object.prototype.hasOwnProperty.call(target.values || {}, id) ? String(target.values[id] ?? "") : "";
           if (!incoming.trim() && !(clearBlanks && overwrite && old.trim())) { continue; }
+          if (target.sharedEntries?.[id]?.versions?.length) { conflicted++; continue; }
           const value = incoming.trim() ? incoming : "";
           if (value.trim() === old.trim()) { continue; }
           if (old.trim() && !overwrite) { result.protectedFields.push(id); continue; }
@@ -259,16 +261,19 @@
         }
         result.changes = Object.fromEntries(changes); result.expected = Object.fromEntries(expected);
         result.expectedHighlights = Object.fromEntries(expectedHighlights);
+        const conflictNotice = conflicted ? ` ${conflicted} 个字段有旧版本。请先在表格中核对并设为共享内容。` : "";
         if (!changes.length) {
           result.message = result.protectedFields.length ? `已有 ${result.protectedFields.length} 个字段受到保护，未覆盖。` : "没有需要写入的内容（空白或与原值相同）。";
+          result.message += conflictNotice;
           continue;
         }
-        if (target.editable === false) error("此文献或项目笔记当前不可编辑，已阻止导入。");
+        if (target.editable === false) error("此文献或分析笔记当前不可编辑，已阻止导入。");
         result.status = "ready";
         const method = { itemURL: "文献标识", itemKey: "文献 Key", citekey: "唯一引用键", title: "唯一标题" }[result.matchBy];
         result.message = `按${method}匹配，准备写入 ${changes.length} 个字段。`;
         if (title && norm(title) !== norm(target.title)) result.message += " 表格标题与当前条目不同，请核对。";
         if (result.protectedFields.length) result.message += ` 已有 ${result.protectedFields.length} 个字段保留原值。`;
+        result.message += conflictNotice;
       } catch (e) {
         result.status = "error"; result.message = e.message;
         result.changes = {}; result.expected = {}; result.expectedHighlights = {};

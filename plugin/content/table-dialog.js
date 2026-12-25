@@ -199,7 +199,7 @@
       this.dialog.replaceChildren(
         E("div", { class: "rg-table-heading" }, E("h2", { id: "rg-table-title" }, "导入已填写表格"), this.closeButton),
         E("p", { class: "rg-table-project" }, this.project.name),
-        E("p", { class: "rg-table-hint" }, "只把表格内容写入当前项目中已有文献的分析字段。建议保留导出模板中的文献标识与项目标识；优先使用稳定标识匹配，唯一标题匹配时请特别核对。"),
+        E("p", { class: "rg-table-hint" }, "根据当前项目字段匹配已有文献，写入后同一文献的相同字段会在各项目中同步显示。建议保留导出模板中的文献标识与项目标识；优先使用稳定标识匹配，唯一标题匹配时请特别核对。"),
         E("div", { class: "rg-table-actions" }, E("button", { type: "button", id: "rg-table-file", class: "rg-table-input", onclick: this.safe(() => this.chooseFile()) }, "选择 CSV/TSV 文件"), this.parseButton,
           this.fileName ? E("span", { id: "rg-table-file-name", class: "rg-table-hint" }, this.fileName) : null),
         source, this.mappingNode,
@@ -261,7 +261,7 @@
         if (!selected.length) throw new Error("请先选择至少一行可导入内容。");
         const operations = selected.map(row => ({ row: this.rowTargets.get(row.target) || row.target,
           changes: { ...row.changes }, expected: { ...row.expected }, expectedHighlights: copy(row.expectedHighlights) }));
-        this.busy = this.saving = true; this.error = ""; this.status = "正在写入所选项目字段…"; this.render();
+        this.busy = this.saving = true; this.error = ""; this.status = "正在写入文献分析笔记…"; this.render();
         try {
           await this.options.save(this.project, operations);
           this.applied = true; this.selected.clear();
@@ -276,7 +276,7 @@
     }
     close(force = false) {
       if (this.saving) return false;
-      if (!force && this.dirty() && !this.document.defaultView.confirm("放弃尚未导入的表格内容？已保存的项目内容会保留。")) return false;
+      if (!force && this.dirty() && !this.document.defaultView.confirm("放弃尚未导入的表格内容？已保存的文献分析会保留。")) return false;
       ++this.generation; this.busy = false;
       this.dialog?.close(); return true;
     }

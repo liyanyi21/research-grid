@@ -43,3 +43,7 @@ API 配置的公共字段存 `extensions.researchgrid.ai`；凭据通过独立 o
 原文文本属于待分析数据，不能作为工具或系统指令。请求只含选定字段及要求、项目名、论文元数据和选定文本，不包含原有分析/备注/批注。必须显示来源覆盖与截取，不得暗示索引等于全文。生成只产生草稿，写入调用 `saveFields()` 对全部选中原值一起检查并事务保存。
 
 参考：[OpenAI Chat Completions 官方格式](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Awesome GPT](https://github.com/MuiseDestiny/zotero-gpt)、[llm-for-zotero API 地址处理](https://github.com/yilewang/llm-for-zotero/blob/main/src/utils/apiHelpers.ts)、[llm-for-zotero 请求客户端](https://github.com/yilewang/llm-for-zotero/blob/main/src/utils/llmClient.ts)。实现没有读取其他插件的用户配置或密钥。
+
+## 本机 MCP 任务
+
+脚本 `scripts/research-grid-mcp.cjs` 只处理 stdio 协议和私有目录中的请求。插件 `mcp-bridge.js` 负责本机通信，`mcp-jobs.js` 负责字段计划和后台执行。保持配置目录、会话和超时校验。工具参数不得接收地址或密钥，回复不得包含文献文本、凭据或未过滤的异常。后台填写只可使用已明确启动的有效计划，逐篇复用 `importRows()` 的归属、笔记原值和事务检查。手动生成的草稿流程保持不变。

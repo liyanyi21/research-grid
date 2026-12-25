@@ -202,7 +202,7 @@
       const drafts = this.drafts.size ? E("section", { class: "rg-ai-drafts" },
         E("h3", {}, "AI 草稿 · 请核对原文后写入"),
         this.draftInfo ? E("p", { class: "rg-ai-hint rg-ai-draft-origin" }, `草稿来源：${this.draftInfo.baseURL} · ${this.draftInfo.model} · ${this.draftInfo.sourceLabel} · ${detailOption(this.draftInfo.summaryDetail).label}`) : null,
-        E("p", { class: "rg-ai-warning" }, "以下是 AI 提取的事实草稿，请核对原文。可修改内容、取消勾选，再写入当前项目笔记。"),
+        E("p", { class: "rg-ai-warning" }, "以下是 AI 提取的事实草稿，请核对原文。可修改内容、取消勾选，再写入文献分析笔记。同一文献的相同字段会在各项目中同步显示。"),
         ...this.fields.filter(field => this.drafts.has(field.id)).map(field => {
           const value = this.drafts.get(field.id);
           const textarea = E("textarea", { rows: "4", class: "rg-ai-input rg-ai-draft", "data-ai-draft": field.id,
@@ -226,7 +226,7 @@
         destination, sourceSection, fieldChoices, summaryDetail,
         E("div", { class: "rg-ai-actions" }, this.generateButton, this.cancelButton),
         E("p", { id: "rg-ai-status", class: "rg-ai-status", role: "status", "aria-live": "polite" }, this.status || ""),
-        drafts, !this.row.editable ? E("p", { class: "rg-ai-warning" }, "此文献当前只读，可预览 AI 草稿，但不能写入项目笔记。") : null,
+        drafts, !this.row.editable ? E("p", { class: "rg-ai-warning" }, "此文献当前只读，可预览 AI 草稿，但不能写入文献分析笔记。") : null,
         this.errorNode,
         E("div", { class: "rg-ai-footer" }, E("button", { type: "button", disabled: this.saving, onclick: () => this.close() }, "关闭"), this.applyButton),
       ].filter(Boolean));
@@ -287,13 +287,13 @@
       if (this.busy) return false;
       try {
         this.guardProject();
-        if (!this.row.editable) throw new Error("此文献当前只读，无法写入项目笔记。");
+        if (!this.row.editable) throw new Error("此文献当前只读，无法写入文献分析笔记。");
         const ids = this.fields.filter(field => this.applySelected.has(field.id) && this.drafts.has(field.id)).map(field => field.id);
         if (!ids.length) throw new Error("请选择至少一个需要写入的草稿字段。");
         const changes = Object.fromEntries(ids.map(id => [id, this.drafts.get(id)]));
         const expected = Object.fromEntries(ids.map(id => [id, this.expected[id]]));
         const expectedHighlights = Object.fromEntries(ids.map(id => [id, clone(this.expectedHighlights[id])]));
-        this.saving = this.busy = true; this.error = ""; this.status = "正在写入当前项目笔记…"; this.render();
+        this.saving = this.busy = true; this.error = ""; this.status = "正在写入文献分析笔记…"; this.render();
         try {
           const result = await this.options.save(this.project, this.row, changes, expected, { expectedHighlights });
           for (const id of ids) {
@@ -315,7 +315,7 @@
     close(force = false) {
       if (this.saving) return false;
       if (this.generating) this.cancelRequest();
-      if (!force && this.dirty() && !this.document.defaultView.confirm("放弃尚未写入的 AI 草稿？已保存的项目内容会保留。")) return false;
+      if (!force && this.dirty() && !this.document.defaultView.confirm("放弃尚未写入的 AI 草稿？已保存的文献分析会保留。")) return false;
       ++this.generation; ++this.sourceGeneration;
       this.controller?.abort(); this.sourceController?.abort();
       this.controller = this.sourceController = null;

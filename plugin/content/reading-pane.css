@@ -1,0 +1,46 @@
+.rg-reading-toggle { display:block; margin:5px 0; padding:2px 6px; font-size:12px; color:var(--accent); }
+.rg-reading-toggle[aria-expanded="true"] { background:var(--soft); border-color:var(--accent); }
+#paperReadingPane { display:flex; flex:0 0 clamp(330px,36vw,520px); min-width:0; min-height:0; flex-direction:column;
+  border-left:1px solid var(--line); background:var(--surface); }
+.rg-reading-header { padding:10px 16px 8px; border-bottom:1px solid var(--line); flex:none; }
+.rg-reading-titlebar,.rg-reading-tabs,.rg-note-actions,.rg-note-format { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.rg-reading-titlebar h2 { flex:1; margin:0; font-size:16px; }
+.rg-reading-paper { margin:3px 0 10px; font-weight:600; overflow-wrap:anywhere; line-height:1.45; max-height:4.5em; overflow:auto; }
+.rg-reading-tabs button[aria-pressed="true"],.rg-note-actions button[aria-pressed="true"] { background:var(--soft); border-color:var(--accent); color:var(--accent); }
+.rg-reading-content { padding:12px 16px 16px; min-height:0; flex:1; overflow:auto; }
+.rg-note-actions { margin-bottom:10px; }
+.rg-note-format { margin:5px 0; }
+#rg-reading-status { color:var(--muted); }
+#rg-reading-editor { display:block; box-sizing:border-box; width:100%; height:clamp(175px,49vh,720px); min-height:110px; padding:10px;
+  resize:vertical; border-radius:6px; border:1px solid var(--line); background:var(--surface); color:var(--ink);
+  font:inherit; font-size:14px; line-height:1.65; tab-size:4; }
+#rg-reading-conflict { margin:8px 0; padding:8px; border:1px solid var(--line); border-radius:6px; }
+#rg-reading-conflict span { display:block; }
+#rg-reading-conflict pre,.rg-markdown-preview pre { overflow:auto; background:var(--bg); padding:8px; border-radius:5px; }
+#rg-reading-conflict pre { white-space:pre-wrap; max-height:180px; }
+.rg-markdown-preview { font-size:14px; line-height:1.65; overflow-wrap:anywhere; }
+.rg-markdown-preview h1,.rg-markdown-preview h2,.rg-markdown-preview h3,.rg-markdown-preview h4,.rg-markdown-preview h5,.rg-markdown-preview h6 { line-height:1.4; margin:.85em 0 .35em; }
+.rg-markdown-preview h1 { font-size:1.55em; } .rg-markdown-preview h2 { font-size:1.35em; }
+.rg-markdown-preview p { margin:.45em 0; }
+.rg-markdown-preview ul,.rg-markdown-preview ol { padding-left:1.65em; }
+.rg-markdown-preview blockquote { margin:.65em 0; padding-left:.7em; border-left:3px solid var(--accent); }
+.rg-markdown-preview code { background:var(--bg); border-radius:3px; }
+.rg-inline-citation { display:inline; max-width:100%; white-space:normal; overflow-wrap:anywhere; text-align:left; color:var(--accent); }
+@media (max-width:750px) {
+  #paperReadingPane { position:fixed; top:8px; right:8px; bottom:8px; width:min(480px,calc(100vw - 24px)); z-index:7;
+    border:1px solid var(--line); border-radius:9px; overflow:hidden; box-shadow:0 5px 22px #0003; }
+}
+.rg-excerpt-head,.rg-excerpt-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.rg-excerpt-head strong { margin-right:8px; }
+#paperReadingPane button,#paperReadingPane small { font-size:12px; }
+#paperReadingPane button { padding:3px 9px; }
+#paperReadingPane .rg-reading-close { font-size:22px; line-height:1.1; }
+.rg-excerpt-card,.rg-excerpt-form { margin:8px 0 0; padding:10px 12px; background:var(--surface); border:1px solid var(--line); border-radius:7px; overflow-wrap:anywhere; }
+.rg-excerpt-card blockquote { margin:4px 0 8px; padding-left:10px; border-left:3px solid var(--accent); white-space:pre-wrap; }
+.rg-excerpt-comment { margin:6px 0; white-space:pre-wrap; }
+#paperReadingPane small { color:var(--muted); }
+.rg-excerpt-form textarea { box-sizing:border-box; width:100%; min-height:55px; padding:6px 8px; border:1px solid var(--line); background:var(--surface); border-radius:4px; resize:vertical; }
+.rg-excerpt-form input[type="number"] { width:5em; }
+.rg-excerpt-options { max-height:220px; overflow:auto; margin-bottom:8px; }
+.rg-excerpt-options label { display:flex; align-items:baseline; gap:8px; padding:5px; cursor:pointer; }
+.rg-excerpt-options small { margin-right:6px; }

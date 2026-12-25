@@ -1,0 +1,14 @@
+/* Scroll each cell within a compact automatic or manually sized literature row. */
+.matrix-table tbody tr.rg-height-row > td { padding:0; }
+.rg-height-row > td > .rg-row-content { padding:12px 13px; max-height:230px; overflow:auto; scrollbar-width:thin; overflow-wrap:anywhere; }
+.rg-height-row.rg-fixed-row { height:var(--rg-row-height); }
+.rg-height-row.rg-fixed-row > td > .rg-row-content { height:calc(var(--rg-row-height) - 1px); max-height:calc(var(--rg-row-height) - 1px); }
+.rg-height-row .cell-text,.rg-height-row .metadata-text { max-height:none; overflow:visible; }
+.rg-height-row > td.identity > .rg-row-content { padding-bottom:18px; }
+.rg-row-resizer { position:absolute; bottom:0; left:0; right:0; height:9px; z-index:3; cursor:row-resize; touch-action:none; user-select:none; }
+.rg-row-resizer::after { content:""; position:absolute; bottom:3px; left:calc(50% - 18px); width:36px; height:2px; border-radius:2px; background:var(--line); }
+.rg-row-resizer:hover::after,.rg-row-resizer:focus-visible::after,.rg-row-resizer-active::after { background:var(--accent); height:3px; }
+.rg-row-resizer:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+.rg-row-resizer[aria-disabled="true"] { cursor:wait; }
+.rg-row-resizing,.rg-row-resizing * { cursor:row-resize !important; user-select:none !important; }
+.rg-row-resizing .matrix-table { overflow-anchor:none; }

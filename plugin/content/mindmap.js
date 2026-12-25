@@ -211,7 +211,7 @@
         if (!this.graph.fields.length) children.push(this.el("p", {}, "本项目尚未设置分析字段。可在“项目字段与模板”中添加。"));
       } else {
         children.push(this.el("p", {}, "点击节点查看完整内容。文献节点右侧的加号可以展开分析字段；空字段可在文献详情中填写。"),
-          this.el("p", {}, "节点位置、折叠状态和缩放在当前项目中自动保存。分析内容与表格共用同一份项目笔记。"));
+          this.el("p", {}, "节点位置、折叠状态和缩放在当前项目中自动保存。分析内容与表格共用文献分析笔记，同一文献的相同字段在各项目中共享。"));
         if (!node.children.length) children.push(this.el("p", {}, "当前筛选没有文献。清除搜索或调整分析状态后再查看。"));
       }
       this.details.replaceChildren(...children);

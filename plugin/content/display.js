@@ -7,6 +7,7 @@
     { id: "year", label: "年份", width: 180 },
     { id: "date", label: "出版日期", width: 180 },
     { id: "publicationTitle", label: "期刊/会议/书名", width: 260 },
+    { id: "ranking", label: "Ranking", width: 180 },
     { id: "itemType", label: "条目类型", width: 180 },
     { id: "DOI", label: "DOI", width: 260 },
     { id: "url", label: "网址", width: 260 },
@@ -27,6 +28,67 @@
   ].map(column => Object.freeze(column)));
   const VALID_IDS = new Set(COLUMNS.map(column => column.id));
   const COLUMN_BY_ID = new Map(COLUMNS.map(column => [column.id, column]));
+  const SORT_GROUPS = Object.freeze([
+    { id: "title", label: "标题", ascending: { id: "title", label: "A → Z" }, descending: { id: "titleDesc", label: "Z → A" } },
+    { id: "author", label: "作者", ascending: { id: "author", label: "A → Z" }, descending: { id: "authorDesc", label: "Z → A" } },
+    { id: "year", label: "年份", ascending: { id: "yearAsc", label: "旧 → 新" }, descending: { id: "yearDesc", label: "新 → 旧" } },
+    { id: "venue", label: "期刊 / 会议", ascending: { id: "venue", label: "A → Z" }, descending: { id: "venueDesc", label: "Z → A" } },
+    { id: "ranking", label: "Ranking（星级评分）", ascending: { id: "rankAsc", label: "5 星 → 1 星" }, descending: { id: "rankDesc", label: "1 星 → 5 星" } },
+    { id: "dateAdded", label: "添加时间", ascending: { id: "dateAddedAsc", label: "旧 → 新" }, descending: { id: "dateAddedDesc", label: "新 → 旧" } },
+  ].map(group => Object.freeze({ ...group, ascending: Object.freeze(group.ascending), descending: Object.freeze(group.descending) })));
+  const SORT_BY_ID = new Map(SORT_GROUPS.flatMap(group => [[group.ascending.id, { group: group.id, direction: 1 }],
+    [group.descending.id, { group: group.id, direction: -1 }]]));
+  const COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+  const text = value => typeof value === "string" ? value.trim() : typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+  const textCompare = (a, b) => COLLATOR.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+  const numericCompare = (a, b) => a === b ? 0 : a < b ? -1 : 1;
+  function normalizeSort(sort) { return typeof sort === "string" && SORT_BY_ID.has(sort) ? sort : "title"; }
+  function missingLast(a, b, direction, compare) {
+    const absentA = a == null || a === "", absentB = b == null || b === "";
+    if (absentA || absentB) return absentA === absentB ? 0 : absentA ? 1 : -1;
+    return compare(a, b) * direction;
+  }
+  function year(row) {
+    const value = text(row.year) || text(row.metadata?.year);
+    return /^\d{1,4}$/.test(value) && Number(value) > 0 ? Number(value) : null;
+  }
+  function added(row) {
+    const value = text(row.metadata?.dateAdded) || text(row.dateAdded);
+    if (!value) return null;
+    const match = value.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/);
+    if (!match) return null;
+    const [, y, m, d, hours, minutes, seconds] = match;
+    const calendar = new Date(`${y}-${m}-${d}T00:00:00Z`);
+    if (!Number.isFinite(calendar.getTime()) || calendar.getUTCFullYear() !== Number(y)
+      || calendar.getUTCMonth() + 1 !== Number(m) || calendar.getUTCDate() !== Number(d)
+      || Number(hours || 0) > 23 || Number(minutes || 0) > 59 || Number(seconds || 0) > 59) return null;
+    const zone = match[8];
+    let iso = value.replace(" ", "T");
+    if (zone && /^[+-]\d{4}$/.test(zone)) iso = iso.slice(0, -5) + zone.slice(0, 3) + ":" + zone.slice(3);
+    const timestamp = Date.parse(hours === undefined ? `${value}T00:00:00Z` : iso + (zone ? "" : "Z"));
+    return Number.isFinite(timestamp) ? timestamp : null;
+  }
+  const rating = row => Number.isInteger(row.rating) && row.rating >= 1 && row.rating <= 5 ? row.rating : null;
+  function compareRows(sort, a, b) {
+    a ||= {}; b ||= {};
+    const { group, direction } = SORT_BY_ID.get(normalizeSort(sort));
+    let compared = 0;
+    // Keep the persisted rankAsc/rankDesc IDs: "ascending" means high-rated
+    // first in this group, while empty or invalid ratings always remain last.
+    if (group === "ranking") compared = missingLast(rating(a), rating(b), -direction, numericCompare);
+    else if (group === "year") compared = missingLast(year(a), year(b), direction, numericCompare);
+    else if (group === "dateAdded") compared = missingLast(added(a), added(b), direction, numericCompare);
+    else {
+      const value = row => group === "author" ? text(row.authors) || text(row.metadata?.creators)
+        : group === "venue" ? text(row.metadata?.publicationTitle) || text(row.publicationTitle) : text(row.title);
+      compared = missingLast(value(a), value(b), direction, textCompare);
+    }
+    if (compared) return compared;
+    // A fixed title/identity fallback makes ties deterministic in every view,
+    // independently of the direction selected for the primary criterion.
+    return missingLast(text(a.title), text(b.title), 1, textCompare)
+      || textCompare(`${text(a.libraryID)}:${text(a.key) || text(a.id)}`, `${text(b.libraryID)}:${text(b.key) || text(b.id)}`);
+  }
   function normalize(input) {
     const value = input && typeof input === "object" ? input : {};
     const metadataColumns = [];
@@ -131,6 +193,7 @@
       const selections = this.el("div", { class: "rg-display-catalog" }, ...COLUMNS.map(column =>
         this.el("label", { class: "rg-display-option" }, this.el("input", { type: "checkbox",
           "data-metadata-column": column.id, checked: selected.includes(column.id),
+          "aria-describedby": column.id === "ranking" ? "rg-display-ranking-help" : null,
           onchange: event => this.toggleColumn(column.id, event.target.checked) }), column.label)));
       const order = this.el("ol", { class: "rg-display-order", id: "rg-display-order" }, ...selected.map((id, index) => {
         const column = COLUMN_BY_ID.get(id);
@@ -146,12 +209,13 @@
         this.el("div", { class: "rg-display-heading" }, this.el("h2", { id: "rg-display-title" }, "项目显示选项"),
           this.el("button", { type: "button", class: "rg-display-close", "aria-label": "关闭显示选项", onclick: () => this.close() }, "×")),
         this.el("p", { class: "rg-display-project" }, this.project.name),
-        this.el("p", { class: "rg-display-hint" }, "选项仅用于当前项目，点击保存后生效。文献资料来自 Zotero，只读显示；请在 Zotero 条目信息中编辑，不参与 AI 总结或手填分析。"),
+        this.el("p", { class: "rg-display-hint" }, "选项仅用于当前项目，点击保存后生效。普通文献资料来自 Zotero，只读显示；请在 Zotero 条目信息中编辑，不参与 AI 总结或手填分析。"),
         this.el("section", { class: "rg-display-section" }, this.el("h3", {}, "文献标签"),
           this.el("label", { class: "rg-display-option" }, this.el("input", { id: "rg-display-tags", type: "checkbox", checked: this.draft.showTags,
             onchange: event => { if (!this.busy) this.draft.showTags = event.target.checked; } }), "显示文献标签")),
         this.el("section", { class: "rg-display-section" }, this.el("h3", {}, "文献资料列"),
-          this.el("p", { class: "rg-display-hint" }, "勾选需要额外展示的列。取消勾选只隐藏这一列。"), selections),
+          this.el("p", { class: "rg-display-hint" }, "勾选需要额外展示的列。取消勾选只隐藏这一列。"), selections,
+          this.el("p", { class: "rg-display-hint", id: "rg-display-ranking-help" }, "Ranking 是你为文献设置的 1–5 星个人评分，勾选后可在表格中直接评分。")),
         this.el("section", { class: "rg-display-section" }, this.el("h3", {}, `已选列顺序（${selected.length}）`),
           selected.length ? order : this.el("p", { class: "rg-display-hint" }, "尚未添加额外的文献资料列。勾选后可在此调整顺序。")),
         this.errorNode,
@@ -177,7 +241,7 @@
       finally { if (this.busy) this.setBusy(false); }
     }
   }
-  const api = { COLUMNS, normalize, Manager };
+  const api = { COLUMNS, SORT_GROUPS, normalizeSort, compareRows, normalize, Manager };
   root.RGDisplay = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

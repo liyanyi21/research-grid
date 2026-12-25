@@ -44,7 +44,7 @@ function fixture(initial = {}) {
 }
 
 test('metadata catalog has the requested order, stable identifiers and immutable reasonable widths', () => {
-  assert.deepEqual(COLUMNS.map(column => column.id), ['title', 'creators', 'year', 'date', 'publicationTitle', 'itemType', 'DOI', 'url', 'abstractNote',
+  assert.deepEqual(COLUMNS.map(column => column.id), ['title', 'creators', 'year', 'date', 'publicationTitle', 'ranking', 'itemType', 'DOI', 'url', 'abstractNote',
     'volume', 'issue', 'pages', 'publisher', 'place', 'language', 'ISBN', 'ISSN', 'accessDate', 'dateAdded', 'dateModified', 'extra', 'citationKey']);
   assert.equal(COLUMNS.find(column => column.id === 'title').width, 320);
   assert.equal(COLUMNS.find(column => column.id === 'abstractNote').width, 360);
@@ -231,4 +231,20 @@ test('a notification failure after successful save does not reopen the dialog or
   assert.equal(f.manager.dirty(), false);
   assert.equal(f.writes.length, 1);
   assert.deepEqual(f.currentDisplay(), { showTags: true, metadataColumns: ['abstractNote'] });
+});
+
+
+test('Ranking remains an opt-in column with an accessible personal star-rating explanation', async () => {
+  const f = fixture(); await f.manager.open();
+  const checkbox = f.document.querySelector('[data-metadata-column="ranking"]');
+  assert.equal(!!checkbox.checked, false);
+  assert.equal(checkbox.parentElement.textContent, 'Ranking');
+  assert.equal(checkbox.getAttribute('aria-describedby'), 'rg-display-ranking-help');
+  assert.match(f.document.querySelector('#rg-display-ranking-help').textContent, /1–5 星个人评分/);
+  assert.match(f.document.querySelector('#rg-display-ranking-help').textContent, /表格中直接评分/);
+  f.check('[data-metadata-column="ranking"]', true);
+  assert.deepEqual(f.manager.draft.metadataColumns, ['ranking']);
+  assert.equal(f.writes.length, 0);
+  f.check('[data-metadata-column="ranking"]', false);
+  assert.deepEqual(f.manager.draft.metadataColumns, []);
 });
